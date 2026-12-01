@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using Aether.Core.Interop.Mpv;
 using Microsoft.Win32.SafeHandles;
@@ -7,17 +8,23 @@ namespace Aether.Core.Playback.Thumbnails;
 /// <summary>
 /// Decodes hover-preview frames for local media files on a single lazy headless libmpv core
 /// (<c>vo=libmpv</c> + <c>sw</c> renderer). Never allocates or initializes native handles until the
-/// first frame is requested, so app startup and idle RAM stay unaffected.
+/// first frame is requested, and promptly disposes its native mpv/render handles on <see cref="Reset"/>
+/// or after <see cref="IdleTimeout"/> without requests so a second libmpv core never lingers in RAM.
 /// </summary>
 public sealed unsafe class LocalThumbnailDecoder : IDisposable
 {
+    public static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromSeconds(20);
+    public const int DefaultCacheCapacity = 64;
+
     private readonly Action<string, int, ThumbnailFrame> _onFrameDecoded;
     private readonly ThumbnailLruCache<(string Path, int Bucket), ThumbnailFrame> _cache;
+    private readonly TimeSpan _idleTimeout;
     private readonly Lock _gate = new();
     private readonly AutoResetEvent _wakeSignal = new(false);
     private readonly AutoResetEvent _renderSignal = new(false);
 
     private Thread? _worker;
+    private int _engineActive;
     private bool _disposed;
     private bool _resetRequested;
     private DecodeRequest? _pending;
@@ -31,15 +38,43 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
 
     private sealed record DecodeRequest(string Path, int Bucket, double TargetSeconds);
 
-    public LocalThumbnailDecoder(Action<string, int, ThumbnailFrame> onFrameDecoded, int cacheCapacity = 96)
+    public LocalThumbnailDecoder(
+        Action<string, int, ThumbnailFrame> onFrameDecoded,
+        int cacheCapacity = DefaultCacheCapacity,
+        TimeSpan? idleTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(onFrameDecoded);
+        if (idleTimeout is { } timeout && timeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(idleTimeout), "Idle timeout must be positive.");
+        }
         _onFrameDecoded = onFrameDecoded;
         _cache = new ThumbnailLruCache<(string, int), ThumbnailFrame>(cacheCapacity);
+        _idleTimeout = idleTimeout ?? DefaultIdleTimeout;
+    }
+
+    public TimeSpan IdleTimeout => _idleTimeout;
+
+    /// <summary>True while the headless libmpv core and software render context are live in native memory.</summary>
+    public bool IsEngineActive => Volatile.Read(ref _engineActive) != 0;
+
+    /// <summary>True while the background decoder thread is active.</summary>
+    public bool IsWorkerRunning
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _worker is not null;
+            }
+        }
     }
 
     public bool TryGetCached(string path, int bucket, out ThumbnailFrame frame) =>
         _cache.TryGet((path, bucket), out frame);
+
+    /// <summary>Evicts all cached BGRA thumbnail frames to reclaim managed pixel memory.</summary>
+    public void ClearCache() => _cache.Clear();
 
     /// <summary>Queues a latest-wins background decode for <paramref name="path"/> at <paramref name="targetSeconds"/>.</summary>
     public void Request(string path, int bucket, double targetSeconds)
@@ -73,7 +108,7 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
         }
     }
 
-    /// <summary>Cancels any queued work and closes the open file on the decoder core while keeping the core warm.</summary>
+    /// <summary>Cancels any queued work and immediately disposes the headless mpv core and worker thread until the next request.</summary>
     public void Reset()
     {
         lock (_gate)
@@ -83,8 +118,11 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
                 return;
             }
             _pending = null;
-            _resetRequested = true;
-            _wakeSignal.Set();
+            if (_worker is not null)
+            {
+                _resetRequested = true;
+                _wakeSignal.Set();
+            }
         }
     }
 
@@ -104,12 +142,14 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
         }
 
         worker?.Join(TimeSpan.FromSeconds(2));
+        _cache.Clear();
         _wakeSignal.Dispose();
         _renderSignal.Dispose();
     }
 
     private void WorkerLoop()
     {
+        long idleSince = 0;
         try
         {
             while (true)
@@ -126,22 +166,60 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
                     _resetRequested = false;
                     request = _pending;
                     _pending = null;
+
+                    if (reset && request is null)
+                    {
+                        if (ReferenceEquals(_worker, Thread.CurrentThread))
+                        {
+                            _worker = null;
+                        }
+                        break;
+                    }
                 }
 
-                if (reset && _mpv is not null)
+                if (reset)
                 {
-                    ResetLoadedFile();
+                    ReleaseEngine();
                 }
 
                 if (request is null)
                 {
                     DrainEvents(0);
-                    _wakeSignal.WaitOne(200);
+                    if (idleSince == 0)
+                    {
+                        idleSince = Stopwatch.GetTimestamp();
+                    }
+                    TimeSpan remaining = _idleTimeout - Stopwatch.GetElapsedTime(idleSince);
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        lock (_gate)
+                        {
+                            if (!_disposed && _pending is null && !_resetRequested)
+                            {
+                                if (ReferenceEquals(_worker, Thread.CurrentThread))
+                                {
+                                    _worker = null;
+                                }
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    int waitMs = (int)Math.Clamp(Math.Ceiling(remaining.TotalMilliseconds), 1, 500);
+                    _wakeSignal.WaitOne(waitMs);
                     continue;
                 }
 
+                idleSince = 0;
                 if (!EnsureEngine())
                 {
+                    lock (_gate)
+                    {
+                        if (ReferenceEquals(_worker, Thread.CurrentThread))
+                        {
+                            _worker = null;
+                        }
+                    }
                     break;
                 }
 
@@ -150,12 +228,14 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
         }
         finally
         {
-            // Required release order: free mpv_render_context strictly before MpvContext.
-            _render?.Dispose();
-            _render = null;
-            _mpv?.Dispose();
-            _mpv = null;
-            _loadedPath = null;
+            ReleaseEngine();
+            lock (_gate)
+            {
+                if (ReferenceEquals(_worker, Thread.CurrentThread))
+                {
+                    _worker = null;
+                }
+            }
         }
     }
 
@@ -171,7 +251,10 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
             var options = new MpvContextOptions
             {
                 HardwareDecoder = "no",
+                DemuxerMaxBytes = "4MiB",
                 BackBufferSize = "1MiB",
+                DecoderThreads = 2,
+                HwdecExtraFrames = 0,
                 VideoLatencyHacks = false,
                 AdditionalOptions =
                 [
@@ -183,7 +266,6 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
                     new("vd-lavc-skiploopfilter", "all"),
                     new("hr-seek", "no"),
                     new("cache", "no"),
-                    new("demuxer-max-bytes", "4MiB"),
                     new("ytdl", "no"),
                     new("sub-auto", "no"),
                     new("audio-display", "no"),
@@ -195,37 +277,28 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
             _mpv = MpvContext.Create(options);
             SafeWaitHandle renderHandle = _renderSignal.SafeWaitHandle;
             _render = MpvRenderContext.CreateSoftware(_mpv, renderHandle.DangerousGetHandle());
+            Volatile.Write(ref _engineActive, 1);
             return true;
         }
         catch
         {
-            _render?.Dispose();
-            _render = null;
-            _mpv?.Dispose();
-            _mpv = null;
+            ReleaseEngine();
             return false;
         }
     }
 
-    private void ResetLoadedFile()
+    private void ReleaseEngine()
     {
-        if (_mpv is null || _loadedPath is null)
-        {
-            _loadedPath = null;
-            return;
-        }
-
-        try
-        {
-            _mpv.Command("stop");
-            DrainEvents(0.01);
-        }
-        catch (Exception ex) when (ex is MpvException or ObjectDisposedException)
-        {
-        }
+        // Required release order: free mpv_render_context strictly before MpvContext.
+        _render?.Dispose();
+        _render = null;
+        _mpv?.Dispose();
+        _mpv = null;
         _loadedPath = null;
         _sourceWidth = 0;
         _sourceHeight = 0;
+        _scratch = [];
+        Volatile.Write(ref _engineActive, 0);
     }
 
     private void ProcessRequest(DecodeRequest request)

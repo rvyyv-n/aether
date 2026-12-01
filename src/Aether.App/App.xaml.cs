@@ -53,7 +53,9 @@ public partial class App : Application
     internal static Aether_App.Playback.PlayerSession? Session => s_window?.Session;
 
     private static ISettingsStorage CreateStorage(string defaultPath) =>
-        VisualAuditSession.IsActive ? new InMemorySettingsStorage() : new FileSettingsStorage(defaultPath);
+        VisualAuditSession.IsActive || PerfLog.UseDefaultSettings
+            ? new InMemorySettingsStorage()
+            : new FileSettingsStorage(defaultPath);
 
     /// <summary>The single settings instance. Loaded off the UI thread at launch; holds defaults until then.</summary>
     public static SettingsStore Settings => s_settings.Value;
@@ -212,6 +214,24 @@ public partial class App : Application
             auditWindow.Activate();
             auditWindow.StartVisualAudit(audit);
             return;
+        }
+
+        if (PerfLog.UseDefaultSettings)
+        {
+            Settings.Set(SettingKeys.TourSeen, true);
+            Settings.Set(SettingKeys.RememberWindowSize, false);
+            if (!string.IsNullOrEmpty(PerfLog.HwdecOverride))
+            {
+                Settings.Set(SettingKeys.HardwareDecoding, PerfLog.HwdecOverride);
+            }
+            if (!string.IsNullOrEmpty(PerfLog.PresetOverride))
+            {
+                Settings.Set(SettingKeys.QualityPreset, PerfLog.PresetOverride);
+            }
+            if (!string.IsNullOrEmpty(PerfLog.CustomMpvOverride))
+            {
+                Settings.Set(SettingKeys.CustomMpvOptions, PerfLog.CustomMpvOverride.Replace(';', '\n'));
+            }
         }
 
         PreloadStartupState();

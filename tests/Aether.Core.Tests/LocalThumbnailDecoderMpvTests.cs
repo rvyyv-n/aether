@@ -71,6 +71,58 @@ public sealed class LocalThumbnailDecoderMpvTests : IDisposable
             Assert.False(frame1.BgraPixels.AsSpan().SequenceEqual(frame2.BgraPixels));
 
             decoder.Reset();
+            Assert.True(TestWait.ForCondition(() => !decoder.IsEngineActive && !decoder.IsWorkerRunning, 5000));
+        }
+
+        Assert.True(MpvContext.WaitForDestroyedCores(5000));
+        Assert.Equal(blocksBefore, MpvRenderParamBlock.LiveBlocks);
+    }
+
+    [MpvFact]
+    public async Task Decoder_IsLazyOnConstruction_DisposesOnResetAndIdleTimeout_AndRecreatesCleanly()
+    {
+        if (!NativeTestEnvironment.IsFfmpegAvailable(out string? ffmpeg))
+        {
+            return;
+        }
+
+        string clip = CreateSampleClip(ffmpeg!);
+        long blocksBefore = MpvRenderParamBlock.LiveBlocks;
+
+        var firstReady = new TaskCompletionSource<ThumbnailFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondReady = new TaskCompletionSource<ThumbnailFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using (var decoder = new LocalThumbnailDecoder(
+            (_, bucket, frame) =>
+            {
+                if (bucket == 0) firstReady.TrySetResult(frame);
+                else if (bucket == 2) secondReady.TrySetResult(frame);
+            },
+            cacheCapacity: 16,
+            idleTimeout: TimeSpan.FromMilliseconds(350)))
+        {
+            // Strictly lazy: no worker thread or native mpv core until the first hover request.
+            Assert.False(decoder.IsEngineActive);
+            Assert.False(decoder.IsWorkerRunning);
+
+            decoder.Request(clip, bucket: 0, targetSeconds: 0.2);
+            ThumbnailFrame frame1 = await firstReady.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(frame1.Width > 0 && frame1.Height > 0);
+            Assert.True(decoder.IsEngineActive);
+
+            // Idle timeout disposes native mpv/render handles and stops the background thread cleanly.
+            Assert.True(TestWait.ForCondition(() => !decoder.IsEngineActive && !decoder.IsWorkerRunning, 5000));
+            Assert.True(MpvContext.WaitForDestroyedCores(5000));
+
+            // Subsequent hover seamlessly spins up a fresh lazy core and decodes a new bucket.
+            decoder.Request(clip, bucket: 2, targetSeconds: 2.0);
+            ThumbnailFrame frame2 = await secondReady.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(frame2.Width > 0 && frame2.Height > 0);
+            Assert.True(decoder.IsEngineActive);
+
+            // Explicit Reset() immediately tears down native handles instead of keeping a warm core lingering.
+            decoder.Reset();
+            Assert.True(TestWait.ForCondition(() => !decoder.IsEngineActive && !decoder.IsWorkerRunning, 5000));
         }
 
         Assert.True(MpvContext.WaitForDestroyedCores(5000));

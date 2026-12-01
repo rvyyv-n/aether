@@ -124,7 +124,7 @@ public class SettingsStoreTests
         Assert.Equal("", s.ScreenshotDirectory);
         Assert.Equal("png", s.ScreenshotFormat);
         Assert.Equal("Aether-%F-%P", s.ScreenshotTemplate);
-        Assert.Equal(150, s.NetworkCacheMegabytes);
+        Assert.Equal(64, s.NetworkCacheMegabytes);
         Assert.Equal("", s.HttpProxy);
         Assert.Equal("tcp", s.RtspTransport);
         Assert.False(s.RepairAviIndex);
@@ -222,7 +222,7 @@ public class SettingsStoreTests
         var store = NewStore();
 
         Assert.False(store.Set(SettingKeys.NetworkCacheMegabytes, megabytes));
-        Assert.Equal(150, store.Current.NetworkCacheMegabytes);
+        Assert.Equal(64, store.Current.NetworkCacheMegabytes);
     }
 
     [Fact]

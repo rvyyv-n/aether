@@ -45,6 +45,25 @@ public enum MpvRenderUpdateFlags : ulong
     Frame = 1,
 }
 
+/// <summary><c>mpv_render_frame_info_flag</c> (render.h).</summary>
+[Flags]
+public enum MpvRenderFrameInfoFlags : ulong
+{
+    None = 0,
+    Present = 1 << 0,
+    Redraw = 1 << 1,
+    Repeat = 1 << 2,
+    BlockVsync = 1 << 3,
+}
+
+/// <summary><c>mpv_render_frame_info</c> (render.h), returned via <c>MPV_RENDER_PARAM_NEXT_FRAME_INFO</c>.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct MpvRenderFrameInfo
+{
+    public MpvRenderFrameInfoFlags Flags;
+    public long TargetTime;
+}
+
 /// <summary><c>mpv_opengl_init_params</c> (render_gl.h, API 2.x).</summary>
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct MpvOpenGLInitParams

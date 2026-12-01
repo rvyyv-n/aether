@@ -32,7 +32,25 @@ public sealed class MpvRenderLoopOptions
 
     /// <summary>Creates each device generation. Defaults to <see cref="D3D11DeviceManager.Create"/> with <see cref="Device"/>.</summary>
     public Func<D3D11DeviceOptions, D3D11DeviceManager>? DeviceFactory { get; init; }
+
+    /// <summary>Enables opt-in per-frame spike attribution and CPU stage diagnostics (zero hot-path allocations).</summary>
+    public bool EnableSpikeDiagnostics { get; init; }
 }
+
+/// <summary>Render-thread CPU stage and allocation counters captured when spike diagnostics are enabled.</summary>
+public readonly record struct RenderLoopDiagnosticsSnapshot(
+    long FramesRendered,
+    double CpuMpvAverageMs,
+    double CpuMpvMaxMs,
+    double CpuFlushAverageMs,
+    double CpuFlushMaxMs,
+    double CpuPresentAverageMs,
+    double CpuPresentMaxMs,
+    long SwapChainResizes,
+    double CpuResizeMaxMs,
+    long BlurTargetAllocations,
+    long VideoCacheAllocations,
+    long GpuTimerDroppedSlots);
 
 public enum RenderLoopState
 {
@@ -66,12 +84,17 @@ public sealed unsafe class MpvRenderLoop : IDisposable
     private readonly MpvRenderLoopOptions _options;
     private readonly Thread _thread;
 
-    // Kernel events. The raw values are used on the render thread and in mpv's callback, so the
-    // handles close only once both Dispose has been called and the thread has exited (two votes).
+    // Kernel events & high-res pacing timer. Raw handles are used on the render thread and in mpv's
+    // callback, so they close only once both Dispose has been called and the thread has exited (two votes).
     private readonly SafeWaitHandle _frameEvent;
     private readonly SafeWaitHandle _wakeEvent;
+    private readonly SafeWaitHandle _pacingTimer;
     private readonly nint _frameEventRaw;
     private readonly nint _wakeEventRaw;
+    private readonly nint _pacingTimerRaw;
+
+    private const long TargetTimeLeadMicroseconds = 1500;
+    private const long MaxTargetTimeWaitMicroseconds = 50_000;
 
     private readonly Lock _sizeLock = new();
     private double _logicalWidth = 1, _logicalHeight = 1;
@@ -114,7 +137,27 @@ public sealed unsafe class MpvRenderLoop : IDisposable
     private long _blurFrames;
     private double _prevGenBlurTotalMs;
     private long _prevGenBlurFrames;
-    private readonly GpuFrameTimeAccumulator _gpuStats = new();
+    private readonly GpuFrameTimeAccumulator _gpuStats;
+
+    // Render-thread opt-in CPU/allocation diagnostics (zero hot-path allocations; read under _diagLock off-hot-path).
+    private readonly Lock _diagLock = new();
+    private long _diagFrames;
+    private double _diagCpuMpvSumMs;
+    private double _diagCpuMpvMaxMs;
+    private double _diagCpuFlushSumMs;
+    private double _diagCpuFlushMaxMs;
+    private double _diagCpuPresentSumMs;
+    private double _diagCpuPresentMaxMs;
+    private long _diagResizeCount;
+    private double _diagResizeMaxMs;
+    private long _prevGenBlurTargetAllocs;
+    private long _prevGenVideoCacheAllocs;
+    private long _prevGenTimerDroppedSlots;
+    private long _currentGenBlurTargetAllocs;
+    private long _currentGenVideoCacheAllocs;
+    private long _currentGenTimerDroppedSlots;
+    private long _frameIndex;
+    private bool _seenVideoFrame;
 
     // Render-thread state.
     private D3D11DeviceManager? _device;
@@ -129,11 +172,14 @@ public sealed unsafe class MpvRenderLoop : IDisposable
         _backendFactory = backendFactory ?? new ClearRenderBackendFactory();
         _host = host;
         _options = options ?? new MpvRenderLoopOptions();
+        _gpuStats = new GpuFrameTimeAccumulator(trackSpikes: _options.EnableSpikeDiagnostics);
 
         _frameEvent = Kernel32.CreateAutoResetEvent();
         _wakeEvent = Kernel32.CreateAutoResetEvent();
+        _pacingTimer = Kernel32.CreateHighResolutionTimer();
         _frameEventRaw = _frameEvent.DangerousGetHandle();
         _wakeEventRaw = _wakeEvent.DangerousGetHandle();
+        _pacingTimerRaw = _pacingTimer.DangerousGetHandle();
         // Above the decoder: software decoding keeps every core busy, and a render thread queued behind it misses vsync.
         _thread = new Thread(static state => ((MpvRenderLoop)state!).Run())
         {
@@ -172,6 +218,31 @@ public sealed unsafe class MpvRenderLoop : IDisposable
 
     /// <summary>Snapshot of cold-first-frame and steady-state GPU frame-time percentiles and spike counts.</summary>
     public GpuFrameTimeSnapshot GetGpuFrameTimeSnapshot() => _gpuStats.CreateSnapshot();
+
+    /// <summary>Opt-in spike attribution report (empty unless <see cref="MpvRenderLoopOptions.EnableSpikeDiagnostics"/> was enabled).</summary>
+    public GpuSpikeReport GetGpuSpikeReport() => _gpuStats.CreateSpikeReport();
+
+    /// <summary>Opt-in render-thread CPU stage and resource allocation summary.</summary>
+    public RenderLoopDiagnosticsSnapshot GetDiagnosticsSnapshot()
+    {
+        lock (_diagLock)
+        {
+            long frames = _diagFrames;
+            return new RenderLoopDiagnosticsSnapshot(
+                FramesRendered: frames,
+                CpuMpvAverageMs: frames > 0 ? _diagCpuMpvSumMs / frames : -1,
+                CpuMpvMaxMs: frames > 0 ? _diagCpuMpvMaxMs : -1,
+                CpuFlushAverageMs: frames > 0 ? _diagCpuFlushSumMs / frames : -1,
+                CpuFlushMaxMs: frames > 0 ? _diagCpuFlushMaxMs : -1,
+                CpuPresentAverageMs: frames > 0 ? _diagCpuPresentSumMs / frames : -1,
+                CpuPresentMaxMs: frames > 0 ? _diagCpuPresentMaxMs : -1,
+                SwapChainResizes: _diagResizeCount,
+                CpuResizeMaxMs: _diagResizeCount > 0 ? _diagResizeMaxMs : -1,
+                BlurTargetAllocations: _prevGenBlurTargetAllocs + _currentGenBlurTargetAllocs,
+                VideoCacheAllocations: _prevGenVideoCacheAllocs + _currentGenVideoCacheAllocs,
+                GpuTimerDroppedSlots: _prevGenTimerDroppedSlots + _currentGenTimerDroppedSlots);
+        }
+    }
 
     /// <summary>Starts the render thread. Once only.</summary>
     public void Start()
@@ -285,6 +356,7 @@ public sealed unsafe class MpvRenderLoop : IDisposable
         {
             _frameEvent.Dispose();
             _wakeEvent.Dispose();
+            _pacingTimer.Dispose();
         }
     }
 
@@ -341,7 +413,8 @@ public sealed unsafe class MpvRenderLoop : IDisposable
                         break;
                     }
 
-                    force |= ApplyPendingSize();
+                    bool resized = ApplyPendingSize(out double resizeMs);
+                    force |= resized;
                     force |= Interlocked.Exchange(ref _redraw, 0) != 0;
 
                     DxgiPresenter presenter = _presenter!;
@@ -357,17 +430,63 @@ public sealed unsafe class MpvRenderLoop : IDisposable
                     {
                         continue;
                     }
+                    if (frame)
+                    {
+                        _seenVideoFrame = true;
+                        // Wait for mpv's target presentation timestamp BEFORE starting the GPU timer so libmpv
+                        // never sleeps inside mpv_render_context_render() and UI wakes can interrupt the wait.
+                        if (backend.TryGetNextFrameWaitMicroseconds(out long waitUs) && waitUs > TargetTimeLeadMicroseconds)
+                        {
+                            WaitForTargetTime(waitUs);
+                            if (_stop)
+                            {
+                                break;
+                            }
+                            if (SizePending)
+                            {
+                                bool lateResize = ApplyPendingSize(out double extraResizeMs);
+                                resized |= lateResize;
+                                resizeMs += extraResizeMs;
+                                if (presenter.IsDeviceLost)
+                                {
+                                    HandleDeviceLoss();
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     if (!presenter.WaitForNextFrame(_options.WaitTimeoutMilliseconds))
                     {
                         force = true; // swap chain busy (occluded, minimized): try again next pass
                         continue;
                     }
 
-                    bool timing = _gpuTimer?.TryBeginFrame() == true;
+                    bool shouldTime = !backend.RequiresVideoFrameForTiming || _seenVideoFrame;
+                    bool timing = shouldTime && _gpuTimer?.TryBeginFrame() == true;
                     bool rendered = backend.Render(presenter.PixelWidth, presenter.PixelHeight);
+                    long frameIdx = ++_frameIndex;
                     if (timing)
                     {
-                        _gpuTimer!.EndFrame();
+                        if (_options.EnableSpikeDiagnostics)
+                        {
+                            GpuFrameFlags flags = backend.LastFrameFlags;
+                            if (frame) flags |= GpuFrameFlags.NewVideoFrame;
+                            if (resized) flags |= GpuFrameFlags.SwapChainResized;
+                            if (Volatile.Read(ref _captureRequest) is not null) flags |= GpuFrameFlags.CaptureReadback;
+                            var telemetry = new GpuFrameTelemetry(
+                                frameIdx,
+                                flags,
+                                backend.LastCpuMpvMilliseconds,
+                                backend.LastCpuBlurMilliseconds,
+                                backend.LastCpuFlushMilliseconds,
+                                resizeMs,
+                                backend.LastBlurCardCount);
+                            _gpuTimer!.EndFrame(in telemetry);
+                        }
+                        else
+                        {
+                            _gpuTimer!.EndFrame();
+                        }
                     }
                     PublishTelemetry(backend);
 
@@ -382,7 +501,13 @@ public sealed unsafe class MpvRenderLoop : IDisposable
                         {
                             FulfillCaptureRequest(presenter);
                         }
-                        if (presenter.Present(_options.VSync) != PresentResult.DeviceLost)
+                        long presentStart = _options.EnableSpikeDiagnostics ? Stopwatch.GetTimestamp() : 0;
+                        PresentResult presentResult = presenter.Present(_options.VSync);
+                        if (_options.EnableSpikeDiagnostics)
+                        {
+                            RecordFrameDiagnostics(backend, Stopwatch.GetElapsedTime(presentStart).TotalMilliseconds, resized, resizeMs);
+                        }
+                        if (presentResult != PresentResult.DeviceLost)
                         {
                             // A redraw without a new video frame (backdrop fade, resize) must not tell mpv a video frame was shown.
                             if (frame)
@@ -459,9 +584,33 @@ public sealed unsafe class MpvRenderLoop : IDisposable
         }
     }
 
-    /// <summary>Applies a posted size. True if the swap chain changed (a redraw is needed).</summary>
-    private bool ApplyPendingSize()
+    /// <summary>Sub-millisecond wait until <paramref name="waitMicroseconds"/> minus lead margin; interruptible by <see cref="Wake"/>. Zero allocations.</summary>
+    private void WaitForTargetTime(long waitMicroseconds)
     {
+        long delayUs = Math.Min(waitMicroseconds - TargetTimeLeadMicroseconds, MaxTargetTimeWaitMicroseconds);
+        if (delayUs <= 0)
+        {
+            return;
+        }
+        long dueTime = -delayUs * 10L; // relative time in 100 ns intervals
+        if (Kernel32.SetWaitableTimer(_pacingTimerRaw, &dueTime, 0, 0, 0, 0) == 0)
+        {
+            return;
+        }
+        nint* handles = stackalloc nint[2];
+        handles[0] = _pacingTimerRaw;
+        handles[1] = _wakeEventRaw;
+        uint result = Kernel32.WaitForMultipleObjectsEx(2, handles, 0, _options.WaitTimeoutMilliseconds, 0);
+        if (result == Kernel32.WAIT_FAILED)
+        {
+            throw new System.ComponentModel.Win32Exception();
+        }
+    }
+
+    /// <summary>Applies a posted size. True if the swap chain changed (a redraw is needed).</summary>
+    private bool ApplyPendingSize(out double resizeMs)
+    {
+        resizeMs = 0;
         double w, h;
         float sx, sy;
         DxgiPresenter presenter = _presenter!;
@@ -498,11 +647,16 @@ public sealed unsafe class MpvRenderLoop : IDisposable
             return presenter.ApplyPendingResize(); // scale only: matrix transform, buffers untouched
         }
 
+        long resizeStart = _options.EnableSpikeDiagnostics ? Stopwatch.GetTimestamp() : 0;
         _backend!.ReleaseBackBuffer();
         bool changed = presenter.ApplyPendingResize();
         if (!presenter.IsDeviceLost)
         {
             _backend.AcquireBackBuffer();
+        }
+        if (_options.EnableSpikeDiagnostics && changed)
+        {
+            resizeMs = Stopwatch.GetElapsedTime(resizeStart).TotalMilliseconds;
         }
         return changed;
     }
@@ -614,6 +768,11 @@ public sealed unsafe class MpvRenderLoop : IDisposable
                     : gpuTimer.MaxFrameMilliseconds;
                 _prevGenGpuSamples += samples;
             }
+            lock (_diagLock)
+            {
+                _prevGenTimerDroppedSlots += gpuTimer.DroppedSlotCount;
+                _currentGenTimerDroppedSlots = 0;
+            }
             Volatile.Write(ref _lastGpuMsBits, BitConverter.DoubleToInt64Bits(-1.0));
         }
         if (backend is not null)
@@ -625,6 +784,13 @@ public sealed unsafe class MpvRenderLoop : IDisposable
                 _prevGenBlurTotalMs += blurAvg * blurFrames;
                 _prevGenBlurFrames += blurFrames;
             }
+            lock (_diagLock)
+            {
+                _prevGenBlurTargetAllocs += backend.BlurTargetAllocations;
+                _prevGenVideoCacheAllocs += backend.VideoCacheAllocations;
+                _currentGenBlurTargetAllocs = 0;
+                _currentGenVideoCacheAllocs = 0;
+            }
         }
 
         _backend = null;
@@ -635,6 +801,30 @@ public sealed unsafe class MpvRenderLoop : IDisposable
         DisposeQuietly(presenter);
         DisposeQuietly(gpuTimer);
         DisposeQuietly(device);
+    }
+
+    private void RecordFrameDiagnostics(IVideoRenderBackend backend, double presentMs, bool resized, double resizeMs)
+    {
+        double mpvMs = backend.LastCpuMpvMilliseconds;
+        double flushMs = backend.LastCpuFlushMilliseconds;
+        lock (_diagLock)
+        {
+            _diagFrames++;
+            _diagCpuMpvSumMs += mpvMs;
+            if (mpvMs > _diagCpuMpvMaxMs) _diagCpuMpvMaxMs = mpvMs;
+            _diagCpuFlushSumMs += flushMs;
+            if (flushMs > _diagCpuFlushMaxMs) _diagCpuFlushMaxMs = flushMs;
+            _diagCpuPresentSumMs += presentMs;
+            if (presentMs > _diagCpuPresentMaxMs) _diagCpuPresentMaxMs = presentMs;
+            if (resized)
+            {
+                _diagResizeCount++;
+                if (resizeMs > _diagResizeMaxMs) _diagResizeMaxMs = resizeMs;
+            }
+            _currentGenBlurTargetAllocs = backend.BlurTargetAllocations;
+            _currentGenVideoCacheAllocs = backend.VideoCacheAllocations;
+            _currentGenTimerDroppedSlots = _gpuTimer?.DroppedSlotCount ?? 0;
+        }
     }
 
     private void PublishTelemetry(IVideoRenderBackend backend)

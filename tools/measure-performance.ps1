@@ -23,7 +23,11 @@ param(
     # A video to play for the dropped-frame and GPU percentile check. Leave out to measure start-up and idle memory only.
     [string]$Video,
     [int]$Runs = 5,
-    [int]$Seconds = 30
+    [int]$Seconds = 30,
+    # Isolate benchmark settings in memory (never reads or modifies %LOCALAPPDATA%\Aether\settings.json).
+    [switch]$DefaultSettings,
+    # Optional video.hwdec override when -DefaultSettings is set (e.g. d3d11va, auto-safe, no).
+    [string]$Hwdec
 )
 
 $ErrorActionPreference = 'Stop'
@@ -83,11 +87,15 @@ function Format-Val($value, [string]$fmt = 'F1', [string]$suffix = '') {
 function Invoke-Aether([string[]]$arguments, [string]$waitFor, [int]$holdSeconds) {
     $log = Join-Path ([IO.Path]::GetTempPath()) ("aether-perf-" + [guid]::NewGuid().ToString('N') + '.log')
     $env:AETHER_PERF_LOG = $log
+    if ($DefaultSettings) { $env:AETHER_PERF_DEFAULT_SETTINGS = '1' }
+    if ($DefaultSettings -and $Hwdec) { $env:AETHER_PERF_HWDEC = $Hwdec }
     try {
         $process = if ($arguments) { Start-Process -FilePath $Exe -ArgumentList $arguments -PassThru } else { Start-Process -FilePath $Exe -PassThru }
     }
     finally {
-        Remove-Item Env:AETHER_PERF_LOG
+        Remove-Item Env:AETHER_PERF_LOG -ErrorAction SilentlyContinue
+        Remove-Item Env:AETHER_PERF_DEFAULT_SETTINGS -ErrorAction SilentlyContinue
+        Remove-Item Env:AETHER_PERF_HWDEC -ErrorAction SilentlyContinue
     }
 
     $deadline = (Get-Date).AddSeconds(30)
@@ -226,7 +234,7 @@ if ($Video) {
     else {
         Write-Host ("  dropped by the video output: {0}" -f $run['dropped_frames'])
         Write-Host ("  dropped by the decoder:      {0}" -f $run['decoder_dropped_frames'])
-        Write-Host ("  frames drawn by Aether:      {0} (display {1} Hz)" -f $run['frames_presented'], $run['display_fps'])
+        Write-Host ("  frames drawn by Aether:      {0} (display {1} Hz, hwdec={2}, sync={3})" -f $run['frames_presented'], $run['display_fps'], $run['hwdec_current'], $run['video_sync'])
         Write-Host ("  GPU cold frame #1:           {0} ms" -f $run['gpu_frame_cold_first_ms'])
         Write-Host ("  GPU steady-state ({0} samples): avg {1} ms | p50 {2} ms | p95 {3} ms | p99 {4} ms | max {5} ms" -f `
             $run['gpu_samples'],
@@ -239,8 +247,23 @@ if ($Video) {
             $run['gpu_spikes_over_16ms'], $run['gpu_spikes_over_20ms'])
         Write-Host ("  backdrop blur pass:          avg {0} ms ({1} blur frames)" -f `
             $run['blur_pass_avg_ms'], $run['blur_pass_frames'])
-        Write-Host ("  memory footprint:            WS {0} MB (peak {1} MB), private {2} MB" -f `
-            $run['working_set_mb'], $run['peak_working_set_mb'], $run['private_mb'])
+        if ($run.ContainsKey('cpu_mpv_avg_ms')) {
+            Write-Host ("  render CPU stages:           mpv avg {0}/max {1} ms | flush avg {2}/max {3} ms | present avg {4}/max {5} ms" -f `
+                $run['cpu_mpv_avg_ms'], $run['cpu_mpv_max_ms'],
+                $run['cpu_flush_avg_ms'], $run['cpu_flush_max_ms'],
+                $run['cpu_present_avg_ms'], $run['cpu_present_max_ms'])
+            Write-Host ("  render allocations/events:   resizes={0} (max {1} ms) | blur_allocs={2} | cache_allocs={3} | dropped_timer_slots={4}" -f `
+                $run['swapchain_resizes'], $run['cpu_resize_max_ms'],
+                $run['blur_target_allocs'], $run['video_cache_allocs'], $run['gpu_timer_dropped_slots'])
+        }
+        if ($run.ContainsKey('spike_causes')) {
+            Write-Host ("  spike attribution:           {0}" -f $run['spike_causes'])
+        }
+        if ($run.ContainsKey('spike_samples')) {
+            Write-Host ("  spike samples:               {0}" -f $run['spike_samples'])
+        }
+        Write-Host ("  memory footprint:            WS {0} MB (peak {1} MB), private {2} MB (GC heap {3} MB, demuxer cache {4} MB)" -f `
+            $run['working_set_mb'], $run['peak_working_set_mb'], $run['private_mb'], $run['gc_heap_mb'], $run['demuxer_cache_mb'])
         Write-Host ("  garbage collections:         {0} quick, {1} medium, {2} full; {3} ms paused in total" -f `
             $run['gc_gen0'], $run['gc_gen1'], $run['gc_gen2'], $run['gc_pause_total_ms'])
     }

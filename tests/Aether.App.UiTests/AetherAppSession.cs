@@ -292,9 +292,9 @@ internal sealed class AetherAppSession : IDisposable
         {
             "-v", "error", "-y",
             "-f", "lavfi", "-i", $"testsrc2=size=640x360:rate=30:duration={durationSeconds}",
-            "-f", "lavfi", "-i", $"sine=frequency=440:duration={durationSeconds}",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
             "-c:v", "libx264", "-preset", "ultrafast", "-g", "15", "-pix_fmt", "yuv420p",
-            "-c:a", "aac",
+            "-c:a", "aac", "-shortest",
             path,
         })
         {

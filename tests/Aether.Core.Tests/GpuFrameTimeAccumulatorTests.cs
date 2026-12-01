@@ -170,4 +170,46 @@ public class GpuFrameTimeAccumulatorTests
 
         Assert.Equal(0, after - before);
     }
+
+    [Fact]
+    public void SpikeAttribution_TracksCausesAndPreservesOrder_WithZeroHotPathAllocations()
+    {
+        var acc = new GpuFrameTimeAccumulator(capacity: 64, trackSpikes: true, spikeCapacity: 4);
+        Assert.True(acc.TracksSpikes);
+
+        // Cold frame #1 spike must NOT count toward steady-state spike attribution.
+        acc.Record(90.0, new GpuFrameTelemetry(1, GpuFrameFlags.NewVideoFrame | GpuFrameFlags.DirectToBackBuffer, 80.0, 0, 0.5, 0, 0));
+
+        acc.Record(3.0, new GpuFrameTelemetry(2, GpuFrameFlags.NewVideoFrame | GpuFrameFlags.DirectToBackBuffer, 0.4, 0, 0.05, 0, 0));
+        acc.Record(18.5, new GpuFrameTelemetry(3, GpuFrameFlags.NewVideoFrame | GpuFrameFlags.SwapChainResized | GpuFrameFlags.BlurActive | GpuFrameFlags.BlurTargetsAllocated | GpuFrameFlags.BlurFirstDraw | GpuFrameFlags.VideoCacheAllocated | GpuFrameFlags.VideoCacheUsed, 8.0, 1.5, 0.2, 0.9, 1));
+        acc.Record(22.0, new GpuFrameTelemetry(4, GpuFrameFlags.BlurActive | GpuFrameFlags.VideoCacheUsed, 0.2, 0.1, 0.05, 0, 2));
+
+        GpuSpikeReport report = acc.CreateSpikeReport();
+        Assert.Equal(2, report.TotalSpikesOver16Ms);
+        Assert.Equal(1, report.TotalSpikesOver20Ms);
+        Assert.Equal(1, report.SpikesWithResize);
+        Assert.Equal(2, report.SpikesWithBlurActive);
+        Assert.Equal(1, report.SpikesWithBlurAlloc);
+        Assert.Equal(1, report.SpikesWithBlurFirstDraw);
+        Assert.Equal(1, report.SpikesWithCacheAlloc);
+        Assert.Equal(2, report.SpikesWithCacheUsed);
+        Assert.Equal(0, report.SpikesWithDirectPath);
+        Assert.Equal(1, report.SpikesWithNewVideoFrame);
+        Assert.Equal(1, report.SpikesRedrawOnly);
+        Assert.Equal(1, report.ColdFirstFrameTelemetry.FrameIndex);
+        Assert.Equal(2, report.RecentSpikes.Count);
+        Assert.Equal(3, report.RecentSpikes[0].FrameIndex);
+        Assert.Equal(4, report.RecentSpikes[1].FrameIndex);
+
+        // Verify zero allocations on hot path with spike recording enabled.
+        var telemetry = new GpuFrameTelemetry(10, GpuFrameFlags.NewVideoFrame | GpuFrameFlags.DirectToBackBuffer, 0.5, 0, 0.05, 0, 0);
+        acc.Record(25.0, in telemetry);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 2000; i++)
+        {
+            acc.Record((i % 25) + 0.25, in telemetry);
+        }
+        long after = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, after - before);
+    }
 }

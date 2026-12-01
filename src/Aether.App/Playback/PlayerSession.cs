@@ -116,14 +116,21 @@ public sealed class PlayerSession : IDisposable
         IReadOnlyList<KeyValuePair<string, string>> startOptions = MpvSettingsMap.StartOptions(s);
         // The fonts that ship with Aether, so a subtitle set in one of them renders without it being installed.
         KeyValuePair<string, string> fontsDirectory = new("sub-fonts-dir", BundledFonts.Directory);
+        // Keep automated performance benchmarks silent while preserving the real audio clock for A/V sync.
+        KeyValuePair<string, string>[] extra = PerfLog.IsEnabled
+            ? [fontsDirectory, new("mute", "yes")]
+            : [fontsDirectory];
+        int decoderThreads = s.HardwareDecoding == "d3d11va" ? 2 : 4;
         try
         {
             return MpvContext.Create(new MpvContextOptions
             {
                 HardwareDecoder = s.HardwareDecoding,
                 VideoLatencyHacks = MpvSettingsMap.VideoLatencyHacks(s),
+                DemuxerMaxBytes = MpvSettingsMap.CacheSize(s),
                 BackBufferSize = MpvSettingsMap.BackBufferSize(s),
-                AdditionalOptions = (KeyValuePair<string, string>[])[.. startOptions, fontsDirectory],
+                DecoderThreads = decoderThreads,
+                AdditionalOptions = (KeyValuePair<string, string>[])[.. startOptions, .. extra],
             });
         }
         catch (MpvException) when (startOptions.Count > 0)
@@ -134,8 +141,10 @@ public sealed class PlayerSession : IDisposable
             {
                 HardwareDecoder = s.HardwareDecoding,
                 VideoLatencyHacks = MpvSettingsMap.VideoLatencyHacks(s),
+                DemuxerMaxBytes = MpvSettingsMap.CacheSize(s),
                 BackBufferSize = MpvSettingsMap.BackBufferSize(s),
-                AdditionalOptions = new[] { fontsDirectory },
+                DecoderThreads = decoderThreads,
+                AdditionalOptions = extra,
             });
         }
     }

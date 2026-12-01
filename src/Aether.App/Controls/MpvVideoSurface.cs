@@ -161,9 +161,14 @@ public sealed partial class MpvVideoSurface : SwapChainPanel
 
     private void StartLoop()
     {
-        IVideoRenderBackendFactory? factory = BackendFactory ?? (_player is { } player ? new AngleMpvRenderBackendFactory(player, _backdrop) : null);
+        bool diagnostics = PerfLog.IsEnabled;
+        IVideoRenderBackendFactory? factory = BackendFactory ?? (_player is { } player ? new AngleMpvRenderBackendFactory(player, _backdrop, diagnostics) : null);
         var host = new Host(this, DispatcherQueue);
-        var loop = new MpvRenderLoop(factory, host, new MpvRenderLoopOptions { Backdrop = _backdrop });
+        var loop = new MpvRenderLoop(factory, host, new MpvRenderLoopOptions
+        {
+            Backdrop = _backdrop,
+            EnableSpikeDiagnostics = diagnostics,
+        });
         host.Loop = loop; // published to the render thread by Start
         _loop = loop;
         _boundGeneration = 0;

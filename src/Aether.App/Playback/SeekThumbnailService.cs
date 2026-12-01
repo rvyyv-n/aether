@@ -21,8 +21,8 @@ public sealed class SeekThumbnailService : IDisposable
     private readonly DispatcherQueue _dispatcher;
     private readonly Action<int, int, ThumbnailFrame> _onFrameReady;
     private readonly LocalThumbnailDecoder _localDecoder;
-    private readonly ThumbnailLruCache<string, DecodedSheet> _sheetCache = new(capacity: 8);
-    private readonly ThumbnailLruCache<(int Generation, int Bucket), ThumbnailFrame> _streamFrameCache = new(capacity: 96);
+    private readonly ThumbnailLruCache<string, DecodedSheet> _sheetCache = new(capacity: 6);
+    private readonly ThumbnailLruCache<(int Generation, int Bucket), ThumbnailFrame> _streamFrameCache = new(capacity: 64);
     private readonly Lock _sheetLock = new();
     private readonly Dictionary<string, Task<DecodedSheet?>> _inFlightSheets = new(StringComparer.Ordinal);
 
@@ -48,11 +48,15 @@ public sealed class SeekThumbnailService : IDisposable
     {
         Interlocked.Increment(ref _generation);
         _storyboard = null;
-        _localPath = string.IsNullOrWhiteSpace(path) ? null : path;
-        if (_localPath is null)
+        _sheetCache.Clear();
+        _streamFrameCache.Clear();
+        string? next = string.IsNullOrWhiteSpace(path) ? null : path;
+        if (!string.Equals(_localPath, next, StringComparison.OrdinalIgnoreCase))
         {
             _localDecoder.Reset();
+            _localDecoder.ClearCache();
         }
+        _localPath = next;
     }
 
     public void SetStreamSource(IReadOnlyList<StreamStoryboard>? storyboards)
@@ -60,6 +64,7 @@ public sealed class SeekThumbnailService : IDisposable
         Interlocked.Increment(ref _generation);
         _localPath = null;
         _localDecoder.Reset();
+        _localDecoder.ClearCache();
         _streamFrameCache.Clear();
         _storyboard = StoryboardIndex.SelectBest(storyboards);
     }
@@ -70,6 +75,9 @@ public sealed class SeekThumbnailService : IDisposable
         _localPath = null;
         _storyboard = null;
         _localDecoder.Reset();
+        _localDecoder.ClearCache();
+        _sheetCache.Clear();
+        _streamFrameCache.Clear();
     }
 
     /// <summary>

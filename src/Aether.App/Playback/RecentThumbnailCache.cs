@@ -19,7 +19,7 @@ internal static class RecentThumbnailCache
     private const uint ShellThumbnailSize = 320;
     private const long MaxRemoteBytes = 4 * 1024 * 1024;
 
-    private static readonly HttpClient s_http = CreateHttpClient();
+    private static readonly Lazy<HttpClient> s_http = new(CreateHttpClient);
     private static readonly SemaphoreSlim s_gate = new(2, 2);
     private static readonly string s_cacheDir = RecentDisplay.DefaultThumbnailCacheDirectory();
 
@@ -67,7 +67,7 @@ internal static class RecentThumbnailCache
         await s_gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            using HttpResponseMessage response = await s_http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using HttpResponseMessage response = await s_http.Value.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode
                 || response.Content.Headers.ContentLength > MaxRemoteBytes)
             {

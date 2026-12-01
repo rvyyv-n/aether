@@ -3,6 +3,62 @@ using System.Threading;
 
 namespace Aether.Core.Interop.DirectX;
 
+/// <summary>Bitflags attributing what happened on the render thread during a GPU-timed frame.</summary>
+[Flags]
+public enum GpuFrameFlags : ushort
+{
+    None = 0,
+    NewVideoFrame = 1 << 0,
+    SwapChainResized = 1 << 1,
+    VideoCacheAllocated = 1 << 2,
+    VideoCacheUsed = 1 << 3,
+    BlurActive = 1 << 4,
+    BlurTargetsAllocated = 1 << 5,
+    BlurFirstDraw = 1 << 6,
+    DirectToBackBuffer = 1 << 7,
+    CaptureReadback = 1 << 8,
+}
+
+/// <summary>Zero-allocation per-frame render-thread metadata attached to a D3D11 GPU timer slot.</summary>
+public readonly record struct GpuFrameTelemetry(
+    long FrameIndex,
+    GpuFrameFlags Flags,
+    double CpuMpvMilliseconds,
+    double CpuBlurMilliseconds,
+    double CpuFlushMilliseconds,
+    double CpuResizeMilliseconds,
+    int BlurCardCount);
+
+/// <summary>Captured steady-state GPU frame spike (&gt;16 ms) with its render-thread attribution.</summary>
+public readonly record struct GpuSpikeSample(
+    long FrameIndex,
+    double GpuMilliseconds,
+    GpuFrameFlags Flags,
+    double CpuMpvMilliseconds,
+    double CpuBlurMilliseconds,
+    double CpuFlushMilliseconds,
+    double CpuResizeMilliseconds,
+    int BlurCardCount);
+
+/// <summary>Summary of steady-state GPU spike attribution captured when spike diagnostics are enabled.</summary>
+public sealed record GpuSpikeReport(
+    long TotalSpikesOver16Ms,
+    long TotalSpikesOver20Ms,
+    long SpikesWithResize,
+    long SpikesWithBlurActive,
+    long SpikesWithBlurAlloc,
+    long SpikesWithBlurFirstDraw,
+    long SpikesWithCacheAlloc,
+    long SpikesWithCacheUsed,
+    long SpikesWithDirectPath,
+    long SpikesWithNewVideoFrame,
+    long SpikesRedrawOnly,
+    GpuFrameTelemetry ColdFirstFrameTelemetry,
+    IReadOnlyList<GpuSpikeSample> RecentSpikes)
+{
+    public static GpuSpikeReport Empty { get; } = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, default, []);
+}
+
 /// <summary>
 /// Immutable GPU frame-time statistics snapshot separating frame #1 cold initialization
 /// from steady-state frame execution samples.
@@ -42,31 +98,55 @@ public readonly record struct GpuFrameTimeSnapshot(
 public sealed class GpuFrameTimeAccumulator
 {
     public const int DefaultCapacity = 8192;
+    public const int DefaultSpikeCapacity = 64;
     public const double Spike16ThresholdMs = 16.0;
     public const double Spike20ThresholdMs = 20.0;
 
     private readonly Lock _gate = new();
     private readonly double[] _ring;
+    private readonly GpuSpikeSample[]? _spikes;
     private bool _hasColdFirst;
     private double _coldFirstMs = -1.0;
+    private GpuFrameTelemetry _coldFirstTelemetry;
     private long _steadyCount;
     private double _steadySum;
     private double _steadyMax;
     private long _spikesOver16;
     private long _spikesOver20;
+    private long _spikesWithResize;
+    private long _spikesWithBlurActive;
+    private long _spikesWithBlurAlloc;
+    private long _spikesWithBlurFirstDraw;
+    private long _spikesWithCacheAlloc;
+    private long _spikesWithCacheUsed;
+    private long _spikesWithDirectPath;
+    private long _spikesWithNewVideoFrame;
+    private long _spikesRedrawOnly;
     private int _writeIndex;
     private int _bufferedCount;
+    private int _spikeWriteIndex;
+    private int _spikeBufferedCount;
 
-    public GpuFrameTimeAccumulator(int capacity = DefaultCapacity)
+    public GpuFrameTimeAccumulator(int capacity = DefaultCapacity, bool trackSpikes = false, int spikeCapacity = DefaultSpikeCapacity)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
         _ring = new double[capacity];
+        if (trackSpikes)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(spikeCapacity, 1);
+            _spikes = new GpuSpikeSample[spikeCapacity];
+        }
     }
 
     public int Capacity => _ring.Length;
 
+    public bool TracksSpikes => _spikes is not null;
+
     /// <summary>Records one completed GPU frame duration in milliseconds. Zero allocations.</summary>
-    public void Record(double milliseconds)
+    public void Record(double milliseconds) => Record(milliseconds, default);
+
+    /// <summary>Records one completed GPU frame duration with render-thread attribution metadata. Zero allocations.</summary>
+    public void Record(double milliseconds, in GpuFrameTelemetry telemetry)
     {
         if (double.IsNaN(milliseconds) || double.IsInfinity(milliseconds) || milliseconds < 0)
         {
@@ -79,6 +159,7 @@ public sealed class GpuFrameTimeAccumulator
             {
                 _hasColdFirst = true;
                 _coldFirstMs = milliseconds;
+                _coldFirstTelemetry = telemetry;
                 return;
             }
 
@@ -91,10 +172,14 @@ public sealed class GpuFrameTimeAccumulator
             if (milliseconds > Spike16ThresholdMs)
             {
                 _spikesOver16++;
-            }
-            if (milliseconds > Spike20ThresholdMs)
-            {
-                _spikesOver20++;
+                if (milliseconds > Spike20ThresholdMs)
+                {
+                    _spikesOver20++;
+                }
+                if (_spikes is not null)
+                {
+                    RecordSpikeLocked(milliseconds, in telemetry);
+                }
             }
 
             _ring[_writeIndex] = milliseconds;
@@ -107,6 +192,91 @@ public sealed class GpuFrameTimeAccumulator
             {
                 _bufferedCount++;
             }
+        }
+    }
+
+    private void RecordSpikeLocked(double milliseconds, in GpuFrameTelemetry telemetry)
+    {
+        GpuFrameFlags flags = telemetry.Flags;
+        if ((flags & GpuFrameFlags.SwapChainResized) != 0) _spikesWithResize++;
+        if ((flags & GpuFrameFlags.BlurActive) != 0) _spikesWithBlurActive++;
+        if ((flags & GpuFrameFlags.BlurTargetsAllocated) != 0) _spikesWithBlurAlloc++;
+        if ((flags & GpuFrameFlags.BlurFirstDraw) != 0) _spikesWithBlurFirstDraw++;
+        if ((flags & GpuFrameFlags.VideoCacheAllocated) != 0) _spikesWithCacheAlloc++;
+        if ((flags & GpuFrameFlags.VideoCacheUsed) != 0) _spikesWithCacheUsed++;
+        if ((flags & GpuFrameFlags.DirectToBackBuffer) != 0) _spikesWithDirectPath++;
+        if ((flags & GpuFrameFlags.NewVideoFrame) != 0)
+        {
+            _spikesWithNewVideoFrame++;
+        }
+        else if (flags != GpuFrameFlags.None)
+        {
+            _spikesRedrawOnly++;
+        }
+
+        GpuSpikeSample[] spikes = _spikes!;
+        spikes[_spikeWriteIndex] = new GpuSpikeSample(
+            telemetry.FrameIndex,
+            milliseconds,
+            flags,
+            telemetry.CpuMpvMilliseconds,
+            telemetry.CpuBlurMilliseconds,
+            telemetry.CpuFlushMilliseconds,
+            telemetry.CpuResizeMilliseconds,
+            telemetry.BlurCardCount);
+        _spikeWriteIndex++;
+        if (_spikeWriteIndex == spikes.Length)
+        {
+            _spikeWriteIndex = 0;
+        }
+        if (_spikeBufferedCount < spikes.Length)
+        {
+            _spikeBufferedCount++;
+        }
+    }
+
+    /// <summary>
+    /// Creates an attribution report for steady-state spikes captured while <see cref="TracksSpikes"/> is enabled.
+    /// Allocates a copy of the spike ring; call only off the render hot path (e.g., on shutdown).
+    /// </summary>
+    public GpuSpikeReport CreateSpikeReport()
+    {
+        lock (_gate)
+        {
+            if (_spikes is null)
+            {
+                return GpuSpikeReport.Empty;
+            }
+
+            GpuSpikeSample[] list;
+            if (_spikeBufferedCount == 0)
+            {
+                list = [];
+            }
+            else
+            {
+                list = new GpuSpikeSample[_spikeBufferedCount];
+                int start = _spikeBufferedCount == _spikes.Length ? _spikeWriteIndex : 0;
+                for (int i = 0; i < _spikeBufferedCount; i++)
+                {
+                    list[i] = _spikes[(start + i) % _spikes.Length];
+                }
+            }
+
+            return new GpuSpikeReport(
+                _spikesOver16,
+                _spikesOver20,
+                _spikesWithResize,
+                _spikesWithBlurActive,
+                _spikesWithBlurAlloc,
+                _spikesWithBlurFirstDraw,
+                _spikesWithCacheAlloc,
+                _spikesWithCacheUsed,
+                _spikesWithDirectPath,
+                _spikesWithNewVideoFrame,
+                _spikesRedrawOnly,
+                _coldFirstTelemetry,
+                list);
         }
     }
 

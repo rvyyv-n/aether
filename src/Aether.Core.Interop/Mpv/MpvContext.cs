@@ -13,8 +13,17 @@ public sealed class MpvContextOptions
     /// </summary>
     public string HardwareDecoder { get; init; } = "d3d11va";
 
+    /// <summary><c>demuxer-max-bytes</c>: forward demuxer packet cache ceiling. Null or empty lets mpv use its default.</summary>
+    public string? DemuxerMaxBytes { get; init; } = "64MiB";
+
     /// <summary><c>demuxer-max-back-bytes</c>: demuxed history kept for backward seeks and frame stepping.</summary>
-    public string BackBufferSize { get; init; } = "512MiB";
+    public string BackBufferSize { get; init; } = "32MiB";
+
+    /// <summary><c>vd-lavc-threads</c>: FFmpeg decoder thread cap (0 = mpv auto). Bounding avoids spawning 12+ redundant frame pools on high-core CPUs.</summary>
+    public int DecoderThreads { get; init; } = 4;
+
+    /// <summary><c>hwdec-extra-frames</c>: extra hardware decoder surfaces above DPB minimum (0 = mpv default).</summary>
+    public int HwdecExtraFrames { get; init; } = 2;
 
     /// <summary><c>video-latency-hacks</c>: skip the decoder's frame-queue warm-up after seeks.</summary>
     public bool VideoLatencyHacks { get; init; } = true;
@@ -76,6 +85,18 @@ public sealed class MpvContext : IDisposable
             // that rounding into a thin black bar along one edge, so fill the surface instead.
             new("keepaspect", "no"),
         };
+        if (!string.IsNullOrEmpty(options.DemuxerMaxBytes))
+        {
+            list.Add(new("demuxer-max-bytes", options.DemuxerMaxBytes));
+        }
+        if (options.DecoderThreads > 0)
+        {
+            list.Add(new("vd-lavc-threads", options.DecoderThreads.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        }
+        if (options.HwdecExtraFrames > 0)
+        {
+            list.Add(new("hwdec-extra-frames", options.HwdecExtraFrames.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        }
         foreach (KeyValuePair<string, string> extra in options.AdditionalOptions)
         {
             ArgumentException.ThrowIfNullOrEmpty(extra.Key, nameof(options));
@@ -112,6 +133,24 @@ public sealed class MpvContext : IDisposable
             throw;
         }
         return new MpvContext(handle, applied);
+    }
+
+    /// <summary>Current mpv monotonic clock in microseconds (<c>mpv_get_time_us</c>). Zero allocations.</summary>
+    public long GetTimeMicroseconds()
+    {
+        bool added = false;
+        _handle.DangerousAddRef(ref added);
+        try
+        {
+            return MpvApi.GetTimeMicroseconds(_handle.DangerousGetHandle());
+        }
+        finally
+        {
+            if (added)
+            {
+                _handle.DangerousRelease();
+            }
+        }
     }
 
     public void SetProperty(string name, string value)

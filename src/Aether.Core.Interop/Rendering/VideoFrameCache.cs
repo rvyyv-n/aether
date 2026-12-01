@@ -149,6 +149,34 @@ internal sealed unsafe class VideoFrameCache : IDisposable
 
     private static int RoundUp(int value) => (value + CapacityStep - 1) / CapacityStep * CapacityStep;
 
+    /// <summary>
+    /// Releases the backing texture storage while keeping the GL texture and FBO names alive, reclaiming
+    /// full-frame VRAM/commit memory when blur overlays stay hidden for an extended period.
+    /// </summary>
+    public void ReleaseStorage()
+    {
+        if (_texture == 0 || (_capacityWidth == 0 && _capacityHeight == 0))
+        {
+            return;
+        }
+        int activeTexture, texture, draw;
+        _glGetIntegerv(GL_ACTIVE_TEXTURE, &activeTexture);
+        _glActiveTexture(GL_TEXTURE0);
+        _glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+        _glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+
+        // Detach from the FBO before zeroing texture storage so ANGLE drops its ID3D11Texture2D immediately.
+        _glBindFramebuffer(GL_DRAW_FRAMEBUFFER, _fbo);
+        _glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+        _glBindTexture(GL_TEXTURE_2D, _texture);
+        _glTexImage2D(GL_TEXTURE_2D, 0, (int)GL_RGBA, 0, 0, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
+
+        _glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (uint)draw);
+        _glBindTexture(GL_TEXTURE_2D, (uint)texture);
+        _glActiveTexture((uint)activeTexture);
+        (_width, _height, _capacityWidth, _capacityHeight) = (0, 0, 0, 0);
+    }
+
     /// <summary>Copies the cached picture 1:1 to the back buffer (framebuffer 0).</summary>
     public void CopyToBackBuffer()
     {

@@ -22,6 +22,7 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
         public nint Start;
         public nint End;
         public bool InFlight;
+        public GpuFrameTelemetry Telemetry;
     }
 
     private readonly nint _context;
@@ -34,6 +35,7 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
     private double _totalMs;
     private double _maxMs;
     private long _sampleCount;
+    private long _droppedSlots;
     private long _lastMsBits = BitConverter.DoubleToInt64Bits(-1.0);
     private long _totalMsBits = BitConverter.DoubleToInt64Bits(0.0);
     private long _maxMsBits = BitConverter.DoubleToInt64Bits(0.0);
@@ -74,6 +76,8 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
     }
 
     public long SampleCount => Volatile.Read(ref _sampleCount);
+
+    public long DroppedSlotCount => Volatile.Read(ref _droppedSlots);
 
     /// <summary>
     /// Creates the 4-frame query ring on <paramref name="device"/>. Returns null if the driver refuses
@@ -132,6 +136,7 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
         ref QuerySlot slot = ref _slots[_writeIndex];
         if (slot.InFlight)
         {
+            Volatile.Write(ref _droppedSlots, _droppedSlots + 1);
             return false;
         }
 
@@ -142,7 +147,10 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
     }
 
     /// <summary>Closes the bracket started by <see cref="TryBeginFrame"/> and marks the slot in flight. Zero allocations.</summary>
-    public void EndFrame()
+    public void EndFrame() => EndFrame(default);
+
+    /// <summary>Closes the bracket started by <see cref="TryBeginFrame"/> with attribution metadata. Zero allocations.</summary>
+    public void EndFrame(in GpuFrameTelemetry telemetry)
     {
         if (_disposed || _activeSlot < 0)
         {
@@ -150,6 +158,7 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
         }
 
         ref QuerySlot slot = ref _slots[_activeSlot];
+        slot.Telemetry = telemetry;
         EndQuery(_context, slot.End);
         EndQuery(_context, slot.Disjoint);
         slot.InFlight = true;
@@ -212,7 +221,7 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
             }
 
             double ms = (endTs - startTs) * 1000.0 / disjoint.Frequency;
-            _accumulator?.Record(ms);
+            _accumulator?.Record(ms, in slot.Telemetry);
             long nextCount = _sampleCount + 1;
             _totalMs += ms;
             if (ms > _maxMs || _sampleCount == 0)

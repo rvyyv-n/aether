@@ -118,6 +118,7 @@ public sealed partial class MainPage : Page
     private bool _streamProgressWired;
     private bool _clipsSubscribed;
     private bool _recentsSubscribed;
+    private bool _recentsReleasedForPlayback;
     private bool _shortcutsSubscribed;
     private bool _openUrlOverlayWired;
     private bool _toastLayerWired;
@@ -172,6 +173,34 @@ public sealed partial class MainPage : Page
         MpvRenderLoop? loop = VideoSurface?.RenderLoop;
         double displayFps = model is { DisplayFps: > 0 } ? model.DisplayFps : App.DisplaySync?.CurrentHertz ?? 0;
         GpuFrameTimeSnapshot gpuStats = loop?.GetGpuFrameTimeSnapshot() ?? GpuFrameTimeSnapshot.Empty;
+        GpuSpikeReport? spikeReport = loop?.GetGpuSpikeReport();
+        RenderLoopDiagnosticsSnapshot? renderDiag = loop?.GetDiagnosticsSnapshot();
+        string? hwdecCurrent = null;
+        string? videoSync = null;
+        double demuxerCacheMb = -1;
+        if (_session is { Context: { IsDisposed: false } ctx })
+        {
+            try
+            {
+                hwdecCurrent = ctx.GetPropertyString("hwdec-current");
+                videoSync = ctx.GetPropertyString("video-sync");
+                if (double.TryParse(ctx.GetPropertyString("demuxer-cache-state/fw-bytes"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double fwBytes)
+                    && fwBytes >= 0)
+                {
+                    double totalBytes = fwBytes;
+                    if (double.TryParse(ctx.GetPropertyString("demuxer-cache-state/total-bytes"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double tot)
+                        && tot >= fwBytes)
+                    {
+                        totalBytes = tot;
+                    }
+                    demuxerCacheMb = totalBytes / (1024.0 * 1024.0);
+                }
+            }
+            catch (Exception)
+            {
+                // Ignore if mpv core is already shutting down.
+            }
+        }
         PerfLog.WriteSessionTotals(
             model?.DroppedFrames ?? 0,
             model?.DecoderDroppedFrames ?? 0,
@@ -179,7 +208,12 @@ public sealed partial class MainPage : Page
             displayFps,
             gpuStats,
             loop?.AverageBlurPassMilliseconds ?? -1,
-            loop?.BlurPassFrames ?? 0);
+            loop?.BlurPassFrames ?? 0,
+            spikeReport,
+            renderDiag,
+            hwdecCurrent,
+            videoSync,
+            demuxerCacheMb);
     }
 
     /// <summary>Labels that never change, from the strings file (the XAML text matches en-us for instant frame-1 paint).</summary>
@@ -677,26 +711,46 @@ public sealed partial class MainPage : Page
             ApplyShortcutLabels();
         }
 
+        if (_pendingOpen is not null || _pendingOpenRequest is not null || VisualAuditSession.IsActive)
+        {
+            StartEngineIfNeeded();
+        }
+        else
+        {
+            EnsureRecentsSubscribedAndLoaded();
+            if (_startup == StartupPhase.Ready)
+            {
+                Render();
+                QueueLaunchTour();
+            }
+        }
+    }
+
+    private void EnsureRecentsSubscribedAndLoaded()
+    {
         if (!_recentsSubscribed)
         {
             _recentsSubscribed = true;
             App.Recents.Changed += OnRecentsChanged;
             App.Resume.Changed += OnResumeChanged;
-            App.EnsureRecentsLoaded();
-            if (App.Recents.Items.Count > 0)
-            {
-                RefreshRecents();
-            }
         }
+        App.EnsureRecentsLoaded();
+        if (App.Recents.Items.Count > 0)
+        {
+            RefreshRecents();
+        }
+    }
 
-        if (_pendingOpen is not null || _pendingOpenRequest is not null || VisualAuditSession.IsActive)
+    private void ReleaseRecentsForPlayback()
+    {
+        _recentsVersion++;
+        _recentsThumbCts?.Cancel();
+        _recentsThumbCts?.Dispose();
+        _recentsThumbCts = null;
+        if (RecentsPanel is not null)
         {
-            StartEngineIfNeeded();
-        }
-        else if (_startup == StartupPhase.Ready)
-        {
-            Render();
-            QueueLaunchTour();
+            RecentsList.Children.Clear();
+            RecentsList.ColumnDefinitions.Clear();
         }
     }
 
@@ -2575,6 +2629,16 @@ public sealed partial class MainPage : Page
         // link switching quality while its new stream loads.
         bool hasVideo = (HasVideo || pip || _qualitySwitching) && !_settingsShown;
         _lastHasVideo = hasVideo;
+        if (HasVideo && !_recentsReleasedForPlayback)
+        {
+            _recentsReleasedForPlayback = true;
+            ReleaseRecentsForPlayback();
+        }
+        else if (!HasVideo && _recentsReleasedForPlayback && _afterFirstFrameStarted && !VisualAuditSession.IsActive)
+        {
+            _recentsReleasedForPlayback = false;
+            EnsureRecentsSubscribedAndLoaded();
+        }
         UpdateBackdropVeil(hasVideo);
         // The title bar sits on the picture, which is always dark; settings covers it with the backdrop again.
         TitleBar.RequestedTheme = hasVideo ? ElementTheme.Dark : ElementTheme.Default;
