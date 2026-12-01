@@ -27,6 +27,7 @@ public enum PlayerProperty : ulong
     DecoderFrameDropCount,
     FrameDropCount,
     DemuxerCacheDuration,
+    AudioDeviceList,
 }
 
 /// <summary>
@@ -53,6 +54,7 @@ public sealed class PlayerEventDispatcher : IMpvEventSink
     private bool _fileEnded;         // EndFile seen and no StartFile since
 
     private int _dirty;              // 1 while a flush is requested and has not started yet
+    private int _audioDevicesChanged; // 1 when libmpv reported audio-device-list changed
     private Exception? _fault;
     private volatile IMpvCommandReplyHandler? _commandReplies;
     private volatile IMpvPropertyRequester? _propertyRequests;
@@ -78,6 +80,12 @@ public sealed class PlayerEventDispatcher : IMpvEventSink
     /// </summary>
     public event EventHandler<Exception>? Faulted;
 
+    /// <summary>
+    /// Raised on the UI thread (from <see cref="Flush"/>) when libmpv reports that <c>audio-device-list</c> changed
+    /// (for example when an audio output endpoint is plugged in or unplugged).
+    /// </summary>
+    public event EventHandler? AudioDevicesChanged;
+
     /// <summary>What <see cref="ObserveAll"/> observes and a queue overflow re-reads, under the <see cref="PlayerProperty"/> ids.</summary>
     private static readonly (PlayerProperty Id, string Name, MpvFormat Format)[] Observed =
     [
@@ -100,6 +108,7 @@ public sealed class PlayerEventDispatcher : IMpvEventSink
         (PlayerProperty.DecoderFrameDropCount, "decoder-frame-drop-count", MpvFormat.Int64),
         (PlayerProperty.FrameDropCount, "frame-drop-count", MpvFormat.Int64),
         (PlayerProperty.DemuxerCacheDuration, "demuxer-cache-duration", MpvFormat.Double),
+        (PlayerProperty.AudioDeviceList, "audio-device-list", MpvFormat.None),
     ];
 
     /// <summary>
@@ -180,7 +189,12 @@ public sealed class PlayerEventDispatcher : IMpvEventSink
         }
 
         Exception? fault = Interlocked.Exchange(ref _fault, null);
+        bool audioDevicesChanged = Interlocked.Exchange(ref _audioDevicesChanged, 0) != 0;
         _viewModel.Apply(state);
+        if (audioDevicesChanged)
+        {
+            AudioDevicesChanged?.Invoke(this, EventArgs.Empty);
+        }
         if (fault is not null)
         {
             Faulted?.Invoke(this, fault);
@@ -220,6 +234,13 @@ public sealed class PlayerEventDispatcher : IMpvEventSink
 
     private void OnProperty(in MpvPropertyChange change)
     {
+        if ((PlayerProperty)change.Id == PlayerProperty.AudioDeviceList)
+        {
+            Interlocked.Exchange(ref _audioDevicesChanged, 1);
+            MarkDirty();
+            return;
+        }
+
         // Unavailable (no file) and unexpected formats both fall back to the field's default.
         bool changed;
         lock (_gate)

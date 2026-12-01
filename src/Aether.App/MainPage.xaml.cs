@@ -534,7 +534,7 @@ public sealed partial class MainPage : Page
             // Another file opened during the restart replaces the one that was playing, without its position.
             PlaybackCarryOver? carry = _carryOver?.Path == pending ? _carryOver : null;
             _carryOver = null;
-            if (carry?.OriginalWebLink is { } originalLink && WebLink.IsValid(originalLink))
+            if (carry is { ShouldResolveStream: true, OriginalWebLink: { } originalLink })
             {
                 StartResolvingStream(originalLink, carry);
             }
@@ -618,7 +618,7 @@ public sealed partial class MainPage : Page
                 session.Pause(); // a new core starts unpaused
             }
             session.Context.SetProperty("http-header-fields", headerFields); // a file or another site must not inherit them
-            session.Open(path, startAt, fileOptions);
+            session.Open(path, startAt, fileOptions, restoredAtEnd: carry?.IsAtEnd == true);
         });
         if (link is null)
         {

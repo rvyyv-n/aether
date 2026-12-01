@@ -156,7 +156,7 @@ public static class MpvSettingsMap
             new("gamma", Number(settings.Gamma)),
             new("saturation", Number(settings.Saturation)),
             new("hr-seek", settings.PreciseSeeking ? "yes" : "default"),
-            new("audio-device", settings.AudioOutputDevice.Length == 0 ? "auto" : settings.AudioOutputDevice),
+            new("audio-device", AudioDeviceList.ToMpvValue(settings.AudioOutputDevice)),
             new("audio-exclusive", YesNo(settings.ExclusiveMode)),
             new("sub-visibility", YesNo(settings.ShowSubtitles)),
             new("alang", settings.PreferredAudioLanguage),

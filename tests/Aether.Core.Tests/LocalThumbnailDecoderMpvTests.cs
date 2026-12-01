@@ -7,6 +7,7 @@ using Xunit;
 
 namespace Aether.Core.Tests;
 
+[Collection("MpvRenderParamBlock.LiveBlocks")]
 public sealed class LocalThumbnailDecoderMpvTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "aether-thumbs-" + Guid.NewGuid().ToString("N"));
@@ -127,6 +128,137 @@ public sealed class LocalThumbnailDecoderMpvTests : IDisposable
 
         Assert.True(MpvContext.WaitForDestroyedCores(5000));
         Assert.Equal(blocksBefore, MpvRenderParamBlock.LiveBlocks);
+    }
+
+    [MpvFact]
+    public async Task SoftwareRenderer_4KHevcRapidHoverSweep_BoundedLatencyZeroStaleAndCleanTeardown()
+    {
+        if (!NativeTestEnvironment.IsFfmpegAvailable(out string? ffmpeg) || !HasEncoder(ffmpeg!, "libx265"))
+        {
+            return;
+        }
+
+        string clip = Create4KHevcClip(ffmpeg!);
+        long blocksBefore = MpvRenderParamBlock.LiveBlocks;
+
+        const int totalRequests = 60;
+        const int finalBucket = totalRequests - 1;
+        var emittedBuckets = new ConcurrentQueue<int>();
+        var finalReady = new TaskCompletionSource<ThumbnailFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var staleAfterFinal = new ConcurrentQueue<int>();
+        int sawFinal = 0;
+
+        using (var decoder = new LocalThumbnailDecoder((_, bucket, frame) =>
+        {
+            emittedBuckets.Enqueue(bucket);
+            if (Volatile.Read(ref sawFinal) != 0 && bucket != finalBucket)
+            {
+                staleAfterFinal.Enqueue(bucket);
+            }
+            if (bucket == finalBucket)
+            {
+                Volatile.Write(ref sawFinal, 1);
+                finalReady.TrySetResult(frame);
+            }
+        }))
+        {
+            // Fire 60 rapid hover-scrub requests across the 4 s 4K HEVC clip in a tight sweep.
+            for (int i = 0; i < totalRequests; i++)
+            {
+                double targetSeconds = 3.8 * i / (totalRequests - 1);
+                decoder.Request(clip, bucket: i, targetSeconds: targetSeconds);
+                if (i % 10 == 0)
+                {
+                    await Task.Delay(2);
+                }
+            }
+
+            var settleSw = Stopwatch.StartNew();
+            ThumbnailFrame finalFrame = await finalReady.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            settleSw.Stop();
+
+            Assert.InRange(finalFrame.Width, 64, ThumbnailTiming.DefaultMaxWidth);
+            Assert.InRange(finalFrame.Height, 36, ThumbnailTiming.DefaultMaxHeight);
+            Assert.Equal(finalFrame.Width * finalFrame.Height * 4, finalFrame.BgraPixels.Length);
+            Assert.Equal(0xFF, finalFrame.BgraPixels[3]);
+            Assert.True(settleSw.Elapsed < TimeSpan.FromSeconds(8),
+                $"4K HEVC final hover frame took {settleSw.Elapsed.TotalMilliseconds:F0} ms after sweep.");
+
+            // Allow a short window to verify no stale in-flight frame emits after the final target.
+            await Task.Delay(200);
+            Assert.Empty(staleAfterFinal);
+
+            // Cache-hit after an uncached request must supersede the slow background request so it never emits stale.
+            int afterCacheHitStale = 0;
+            decoder.Request(clip, bucket: 17, targetSeconds: 1.1);
+            decoder.Request(clip, bucket: finalBucket, targetSeconds: 3.8); // cached hit -> cancels bucket 17
+            await Task.Delay(250);
+            while (emittedBuckets.TryDequeue(out int b))
+            {
+                if (Volatile.Read(ref sawFinal) != 0 && b == 17)
+                {
+                    afterCacheHitStale++;
+                }
+            }
+            Assert.Equal(0, afterCacheHitStale);
+
+            decoder.Reset();
+            Assert.True(TestWait.ForCondition(() => !decoder.IsEngineActive && !decoder.IsWorkerRunning, 5000));
+        }
+
+        Assert.True(MpvContext.WaitForDestroyedCores(5000));
+        Assert.Equal(blocksBefore, MpvRenderParamBlock.LiveBlocks);
+    }
+
+    private static bool HasEncoder(string ffmpeg, string encoderName)
+    {
+        var psi = new ProcessStartInfo(ffmpeg)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        psi.ArgumentList.Add("-hide_banner");
+        psi.ArgumentList.Add("-encoders");
+        using Process? process = Process.Start(psi);
+        if (process is null)
+        {
+            return false;
+        }
+        string output = process.StandardOutput.ReadToEnd();
+        _ = process.StandardError.ReadToEnd();
+        process.WaitForExit(5000);
+        return process.ExitCode == 0 && output.Contains(encoderName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private string Create4KHevcClip(string ffmpeg)
+    {
+        string clip = Path.Combine(_dir, "sample-4k-hevc.mp4");
+        var psi = new ProcessStartInfo(ffmpeg)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardError = true,
+        };
+        foreach (string arg in new[]
+        {
+            "-v", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=24:duration=4",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+            "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:keyint=24:min-keyint=24",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-shortest",
+            clip,
+        })
+        {
+            psi.ArgumentList.Add(arg);
+        }
+
+        using Process process = Process.Start(psi)!;
+        string stderr = process.StandardError.ReadToEnd();
+        Assert.True(process.WaitForExit(45000) && process.ExitCode == 0, $"ffmpeg 4K HEVC encode failed: {stderr}");
+        return clip;
     }
 
     private string CreateSampleClip(string ffmpeg)

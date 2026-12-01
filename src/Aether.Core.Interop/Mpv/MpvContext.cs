@@ -327,6 +327,28 @@ public sealed class MpvContext : IDisposable
         }
     }
 
+    /// <summary>Wakes any thread blocked in <c>mpv_wait_event</c>. Safe to call from any thread; no-op once closed.</summary>
+    public void Wakeup()
+    {
+        bool added = false;
+        try
+        {
+            _handle.DangerousAddRef(ref added);
+            MpvApi.Wakeup(_handle.DangerousGetHandle());
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already closed; Dispose already woke any waiter.
+        }
+        finally
+        {
+            if (added)
+            {
+                _handle.DangerousRelease();
+            }
+        }
+    }
+
     /// <summary>
     /// Releases this wrapper's reference and wakes any <see cref="MpvEventLoop"/> parked in
     /// <c>mpv_wait_event</c> so it drops its own. The core is destroyed by whichever reference goes

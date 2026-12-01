@@ -61,13 +61,25 @@ public sealed class SystemProcessRunner : IProcessRunner
             {
                 try { process.Kill(entireProcessTree: true); } catch { /* already exited */ }
                 // The .part can't be deleted while ffmpeg still holds it open.
-                await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+                try
+                {
+                    using var exitCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await process.WaitForExitAsync(exitCts.Token).ConfigureAwait(false);
+                }
+                catch { /* best effort */ }
+                _ = ObserveAsync(stdout);
+                _ = ObserveAsync(stderr);
                 throw;
             }
 
             await stdout.ConfigureAwait(false);
             return new ProcessOutcome(process.ExitCode, await stderr.ConfigureAwait(false));
         }
+    }
+
+    private static async Task ObserveAsync(Task task)
+    {
+        try { await task.ConfigureAwait(false); } catch { /* pipe closed on cancel */ }
     }
 
     private static async Task DrainAsync(StreamReader reader, Func<TextReader, Task>? consumer)

@@ -25,18 +25,21 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
 
     private Thread? _worker;
     private int _engineActive;
+    private int _disposedFlag;
+    private long _requestVersion;
     private bool _disposed;
     private bool _resetRequested;
     private DecodeRequest? _pending;
 
-    private MpvContext? _mpv;
+    private volatile MpvContext? _mpv;
     private MpvRenderContext? _render;
     private string? _loadedPath;
     private int _sourceWidth;
     private int _sourceHeight;
+    private int _unappliedRotate;
     private byte[] _scratch = [];
 
-    private sealed record DecodeRequest(string Path, int Bucket, double TargetSeconds);
+    private sealed record DecodeRequest(string Path, int Bucket, double TargetSeconds, long Version);
 
     public LocalThumbnailDecoder(
         Action<string, int, ThumbnailFrame> onFrameDecoded,
@@ -82,7 +85,11 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
         ArgumentException.ThrowIfNullOrEmpty(path);
         if (_cache.TryGet((path, bucket), out ThumbnailFrame? cached))
         {
-            _onFrameDecoded(path, bucket, cached);
+            CancelPending();
+            if (Volatile.Read(ref _disposedFlag) == 0)
+            {
+                _onFrameDecoded(path, bucket, cached);
+            }
             return;
         }
 
@@ -93,8 +100,9 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
                 return;
             }
 
+            long version = Interlocked.Increment(ref _requestVersion);
             _resetRequested = false;
-            _pending = new DecodeRequest(path, bucket, Math.Max(0, targetSeconds));
+            _pending = new DecodeRequest(path, bucket, Math.Max(0, targetSeconds), version);
             if (_worker is null)
             {
                 _worker = new Thread(WorkerLoop)
@@ -104,7 +112,25 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
                 };
                 _worker.Start();
             }
-            _wakeSignal.Set();
+            InterruptWorkerLocked();
+        }
+    }
+
+    /// <summary>Aborts any in-flight or queued decode immediately without tearing down the warm headless core.</summary>
+    public void CancelPending()
+    {
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            Interlocked.Increment(ref _requestVersion);
+            _pending = null;
+            if (_worker is not null)
+            {
+                InterruptWorkerLocked();
+            }
         }
     }
 
@@ -117,11 +143,12 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
             {
                 return;
             }
+            Interlocked.Increment(ref _requestVersion);
             _pending = null;
             if (_worker is not null)
             {
                 _resetRequested = true;
-                _wakeSignal.Set();
+                InterruptWorkerLocked();
             }
         }
     }
@@ -136,18 +163,27 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
                 return;
             }
             _disposed = true;
+            Volatile.Write(ref _disposedFlag, 1);
+            Interlocked.Increment(ref _requestVersion);
             _pending = null;
             worker = _worker;
-            _wakeSignal.Set();
+            InterruptWorkerLocked();
         }
 
-        bool exited = worker is null || worker.Join(TimeSpan.FromSeconds(2));
+        bool exited = worker is null || worker.Join(TimeSpan.FromSeconds(5));
         _cache.Clear();
         if (exited)
         {
             _wakeSignal.Dispose();
             _renderSignal.Dispose();
         }
+    }
+
+    private void InterruptWorkerLocked()
+    {
+        _wakeSignal.Set();
+        _renderSignal.Set();
+        _mpv?.Wakeup();
     }
 
     private void WorkerLoop()
@@ -300,20 +336,24 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
         _loadedPath = null;
         _sourceWidth = 0;
         _sourceHeight = 0;
+        _unappliedRotate = 0;
         _scratch = [];
         Volatile.Write(ref _engineActive, 0);
     }
 
     private void ProcessRequest(DecodeRequest request)
     {
-        if (_mpv is not { } mpv || _render is not { } render)
+        if (_mpv is not { } mpv || _render is not { } render || IsSuperseded(request.Version))
         {
             return;
         }
 
         if (_cache.TryGet((request.Path, request.Bucket), out ThumbnailFrame? cached))
         {
-            _onFrameDecoded(request.Path, request.Bucket, cached);
+            if (!IsSuperseded(request.Version))
+            {
+                _onFrameDecoded(request.Path, request.Bucket, cached);
+            }
             return;
         }
 
@@ -321,13 +361,13 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
         {
             if (!string.Equals(_loadedPath, request.Path, StringComparison.OrdinalIgnoreCase))
             {
-                if (!LoadFile(mpv, request.Path))
+                if (!LoadFile(mpv, request.Path, request.Version))
                 {
                     return;
                 }
             }
 
-            if (ShouldAbort(request.Path, request.Bucket))
+            if (IsSuperseded(request.Version))
             {
                 return;
             }
@@ -337,14 +377,21 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
             _renderSignal.Reset();
             mpv.Command("seek", request.TargetSeconds.ToString("0.###", CultureInfo.InvariantCulture), "absolute+keyframes");
 
-            if (!WaitForSeekFrame(mpv, render, request.Path, request.Bucket))
+            if (!WaitForSeekFrame(mpv, render, request.Version) || IsSuperseded(request.Version))
             {
                 return;
             }
 
             (int width, int height) = ThumbnailTiming.FitThumbnailSize(_sourceWidth, _sourceHeight);
-            int stride = width * 4;
-            int totalBytes = stride * height;
+            // libmpv's software renderer does not apply display-matrix 90°/270° rotation itself; when
+            // video-out-params/rotate reports an unapplied quarter-turn, render into the pre-rotation dimensions
+            // and rotate the tiny BGRA thumbnail in-memory so portrait clips produce upright portrait previews.
+            int unappliedRotate = _unappliedRotate;
+            bool quarterTurn = unappliedRotate is 90 or 270;
+            int renderWidth = quarterTurn ? height : width;
+            int renderHeight = quarterTurn ? width : height;
+            int stride = renderWidth * 4;
+            int totalBytes = stride * renderHeight;
             if (_scratch.Length < totalBytes)
             {
                 _scratch = new byte[totalBytes];
@@ -353,15 +400,22 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
             int err;
             fixed (byte* ptr = _scratch)
             {
-                err = render.RenderSoftware(width, height, (nuint)stride, ptr);
+                err = render.RenderSoftware(renderWidth, renderHeight, (nuint)stride, ptr);
             }
-            if (err < 0)
+            if (err < 0 || IsSuperseded(request.Version))
             {
                 return;
             }
 
             byte[] frameBytes = new byte[totalBytes];
-            Buffer.BlockCopy(_scratch, 0, frameBytes, 0, totalBytes);
+            if (quarterTurn)
+            {
+                RotateBgra(_scratch, renderWidth, renderHeight, frameBytes, unappliedRotate);
+            }
+            else
+            {
+                Buffer.BlockCopy(_scratch, 0, frameBytes, 0, totalBytes);
+            }
             if (frameBytes.Length >= 4 && frameBytes[3] == 0)
             {
                 for (int i = 3; i < frameBytes.Length; i += 4)
@@ -373,7 +427,7 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
             var frame = new ThumbnailFrame(width, height, frameBytes);
             _cache.Set((request.Path, request.Bucket), frame);
 
-            if (!ShouldAbort(request.Path, request.Bucket))
+            if (!IsSuperseded(request.Version))
             {
                 _onFrameDecoded(request.Path, request.Bucket, frame);
             }
@@ -383,46 +437,87 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
         }
     }
 
-    private bool LoadFile(MpvContext mpv, string path)
+    private bool LoadFile(MpvContext mpv, string path, long version)
     {
         _loadedPath = null;
         _sourceWidth = 0;
         _sourceHeight = 0;
-        mpv.Command("loadfile", path, "replace");
+        if (ShouldAbortLoad(path))
+        {
+            return false;
+        }
+        DrainEvents(0);
+        mpv.Command("loadfile", MediaPaths.ToNativePath(path), "replace");
 
-        long deadline = Environment.TickCount64 + 3000;
+        long deadline = Environment.TickCount64 + 5000;
+        bool sawStartFile = false;
         bool loaded = false;
-        while (Environment.TickCount64 < deadline && !ShouldAbort(path))
+        while (Environment.TickCount64 < deadline && !ShouldAbortLoad(path))
         {
             MpvEventId ev = PollNextEvent(mpv, 0.02);
+            if (ev == MpvEventId.StartFile)
+            {
+                sawStartFile = true;
+                continue;
+            }
             if (ev == MpvEventId.FileLoaded)
             {
                 loaded = true;
                 break;
             }
-            if (ev is MpvEventId.EndFile or MpvEventId.Shutdown)
+            if (ev == MpvEventId.Shutdown)
+            {
+                return false;
+            }
+            if (ev == MpvEventId.EndFile && sawStartFile)
             {
                 return false;
             }
         }
 
-        if (!loaded || ShouldAbort(path))
+        if (!loaded || ShouldAbortLoad(path))
         {
             return false;
         }
 
-        _loadedPath = path;
         ReadSourceDimensions(mpv);
-        return true;
+        if (_sourceWidth <= 0 || _sourceHeight <= 0)
+        {
+            string? videoFormat = mpv.GetPropertyString("video-format");
+            if (string.IsNullOrEmpty(videoFormat))
+            {
+                // Audio-only media: no video track to thumbnail.
+                return false;
+            }
+        }
+
+        _loadedPath = path;
+        return !IsSuperseded(version);
     }
 
-    private bool WaitForSeekFrame(MpvContext mpv, MpvRenderContext render, string path, int bucket)
+    /// <summary>
+    /// While opening a file, keep loading if newer hover requests target the same file so rapid mouse sweeps
+    /// don't repeatedly tear down and reopen the demuxer; only abort on dispose, reset, or a different file.
+    /// </summary>
+    private bool ShouldAbortLoad(string path)
     {
-        long restartDeadline = Environment.TickCount64 + 800;
+        lock (_gate)
+        {
+            if (_disposed || _resetRequested)
+            {
+                return true;
+            }
+            return _pending is not null && !string.Equals(_pending.Path, path, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    private bool WaitForSeekFrame(MpvContext mpv, MpvRenderContext render, long version)
+    {
+        long restartDeadline = Environment.TickCount64 + 2000;
         bool sawSeek = false;
         bool restarted = false;
 
-        while (Environment.TickCount64 < restartDeadline && !ShouldAbort(path, bucket))
+        while (Environment.TickCount64 < restartDeadline && !IsSuperseded(version))
         {
             MpvEventId ev = PollNextEvent(mpv, 0.015);
             if (ev == MpvEventId.Seek)
@@ -441,57 +536,104 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
             }
         }
 
-        if (!restarted || ShouldAbort(path, bucket))
+        if (!restarted || IsSuperseded(version))
         {
             return false;
         }
 
-        if (_sourceWidth <= 0 || _sourceHeight <= 0)
-        {
-            ReadSourceDimensions(mpv);
-        }
+        ReadSourceDimensions(mpv);
 
-        long frameDeadline = Environment.TickCount64 + 250;
-        while (Environment.TickCount64 < frameDeadline && !ShouldAbort(path, bucket))
+        long frameDeadline = Environment.TickCount64 + 600;
+        while (Environment.TickCount64 < frameDeadline && !IsSuperseded(version))
         {
             if ((render.Update() & MpvRenderUpdateFlags.Frame) != 0)
             {
-                return true;
+                ReadSourceDimensions(mpv);
+                return !IsSuperseded(version);
             }
             DrainEvents(0);
             _renderSignal.WaitOne(15);
         }
 
-        return !ShouldAbort(path, bucket);
+        ReadSourceDimensions(mpv);
+        return !IsSuperseded(version);
     }
 
     private void ReadSourceDimensions(MpvContext mpv)
     {
-        _sourceWidth = ParseDimension(mpv.GetPropertyString("dwidth")) ?? ParseDimension(mpv.GetPropertyString("width")) ?? 0;
-        _sourceHeight = ParseDimension(mpv.GetPropertyString("dheight")) ?? ParseDimension(mpv.GetPropertyString("height")) ?? 0;
+        int outRotate = ParseRotation(mpv.GetPropertyString("video-out-params/rotate")) ?? 0;
+        _unappliedRotate = outRotate is 90 or 270 ? outRotate : 0;
+
+        int? dw = ParseDimension(mpv.GetPropertyString("dwidth")) ?? ParseDimension(mpv.GetPropertyString("video-out-params/dw"));
+        int? dh = ParseDimension(mpv.GetPropertyString("dheight")) ?? ParseDimension(mpv.GetPropertyString("video-out-params/dh"));
+        if (dw is > 0 && dh is > 0)
+        {
+            if (_unappliedRotate is 90 or 270 && dw.Value > dh.Value)
+            {
+                // mpv's sw VO reports unrotated video-out-params; swap so FitThumbnailSize targets portrait.
+                _sourceWidth = dh.Value;
+                _sourceHeight = dw.Value;
+            }
+            else
+            {
+                _sourceWidth = dw.Value;
+                _sourceHeight = dh.Value;
+            }
+            return;
+        }
+
+        int? w = ParseDimension(mpv.GetPropertyString("width"));
+        int? h = ParseDimension(mpv.GetPropertyString("height"));
+        if (w is > 0 && h is > 0)
+        {
+            int? rotate = ParseRotation(mpv.GetPropertyString("video-params/rotate")) ?? outRotate;
+            if (rotate is 90 or 270)
+            {
+                _unappliedRotate = rotate.Value;
+                _sourceWidth = h.Value;
+                _sourceHeight = w.Value;
+            }
+            else
+            {
+                _sourceWidth = w.Value;
+                _sourceHeight = h.Value;
+            }
+        }
     }
+
+    private static void RotateBgra(byte[] src, int srcW, int srcH, byte[] dst, int clockwiseDegrees)
+    {
+        int dstW = srcH;
+        for (int y = 0; y < srcH; y++)
+        {
+            int srcRow = y * srcW;
+            for (int x = 0; x < srcW; x++)
+            {
+                (int dx, int dy) = clockwiseDegrees == 90
+                    ? (srcH - 1 - y, x)
+                    : (y, srcW - 1 - x);
+                int s = (srcRow + x) * 4;
+                int d = (dy * dstW + dx) * 4;
+                dst[d] = src[s];
+                dst[d + 1] = src[s + 1];
+                dst[d + 2] = src[s + 2];
+                dst[d + 3] = src[s + 3];
+            }
+        }
+    }
+
+    private static int? ParseRotation(string? value) =>
+        int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int deg)
+            ? ((deg % 360) + 360) % 360
+            : null;
 
     private static int? ParseDimension(string? value) =>
         int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) && parsed > 0
             ? parsed
             : null;
 
-    private bool ShouldAbort(string currentPath, int? currentBucket = null)
-    {
-        lock (_gate)
-        {
-            if (_disposed || _resetRequested)
-            {
-                return true;
-            }
-            if (_pending is null)
-            {
-                return false;
-            }
-            return !string.Equals(_pending.Path, currentPath, StringComparison.OrdinalIgnoreCase)
-                || (currentBucket is { } b && _pending.Bucket != b);
-        }
-    }
+    private bool IsSuperseded(long version) =>
+        Volatile.Read(ref _disposedFlag) != 0 || Volatile.Read(ref _requestVersion) != version;
 
     private void DrainEvents(double timeoutSeconds)
     {

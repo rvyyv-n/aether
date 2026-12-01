@@ -52,9 +52,10 @@ public sealed class RecentsStore(ISettingsStorage storage)
     /// <summary>Moves the location to the top, keeping a known duration when it was already listed.</summary>
     public void Add(string location, string displayName, DateTimeOffset openedAt) => Update(items =>
     {
-        RecentItem? existing = items.FirstOrDefault(i => SameLocation(i.Location, location));
-        var added = new RecentItem(location, displayName, openedAt, existing?.Duration ?? 0);
-        return [added, .. items.Where(i => !SameLocation(i.Location, location)).Take(MaxItems - 1)];
+        string normalized = WebLink.IsValid(location) ? location : MediaPaths.ToDisplayPath(location);
+        RecentItem? existing = items.FirstOrDefault(i => SameLocation(i.Location, normalized));
+        var added = new RecentItem(normalized, displayName, openedAt, existing?.Duration ?? 0);
+        return [added, .. items.Where(i => !SameLocation(i.Location, normalized)).Take(MaxItems - 1)];
     });
 
     public void SetDuration(string location, double seconds) => Update(items =>
@@ -88,9 +89,15 @@ public sealed class RecentsStore(ISettingsStorage storage)
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    // Windows paths compare without case; links keep theirs.
-    private static bool SameLocation(string a, string b) =>
-        string.Equals(a, b, WebLink.IsValid(a) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
+    // Windows paths compare without case (ignoring \\?\ prefixes); links keep their case.
+    private static bool SameLocation(string a, string b)
+    {
+        if (WebLink.IsValid(a))
+        {
+            return string.Equals(a, b, StringComparison.Ordinal);
+        }
+        return string.Equals(MediaPaths.ToDisplayPath(a), MediaPaths.ToDisplayPath(b), StringComparison.OrdinalIgnoreCase);
+    }
 
     internal static string Serialize(IReadOnlyList<RecentItem> items)
     {

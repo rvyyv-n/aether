@@ -40,6 +40,8 @@ public sealed class PlayerSession : IDisposable
     private double _subtitleClearance;
     private double _videoHeight;
     private string _subtitleMargin = "";
+    private volatile AudioDeviceList? _audioDevices;
+    private int _audioDeviceRefreshVersion;
     private bool _disposed;
 
     private PlayerSession(MpvContext context, MpvVideoSurface? surface, UIElement keyTarget, DispatcherQueue queue)
@@ -54,6 +56,7 @@ public sealed class PlayerSession : IDisposable
             _seekCoalescer = new SeekCoalescer(new MpvSeekCommandSender(_context));
             _dispatcher.CommandReplies = new CompositeCommandReplyHandler(_stepper, _seekCoalescer);
             _dispatcher.PropertyRequests = new MpvPropertyRequester(_context);
+            _dispatcher.AudioDevicesChanged += OnAudioDevicesChanged;
             scheduler.FlushTarget = Flush;
 
             _dispatcher.ObserveAll(_context);
@@ -63,7 +66,11 @@ public sealed class PlayerSession : IDisposable
             _keys = new FrameStepKeyInput(keyTarget, _stepper, queue);
             surface?.AttachPlayer(_context);
 
-            _settingsSync = new MpvSettingsSync(args => _context.CommandAsync(new MpvCommand(args)));
+            if (AudioDeviceList.NormalizeSettingValue(App.Settings.Current.AudioOutputDevice).Length > 0)
+            {
+                _audioDevices = AudioDeviceList.Read(_context);
+            }
+            _settingsSync = new MpvSettingsSync(args => _context.CommandAsync(new MpvCommand(args)), ResolveAudioDevice);
             App.Settings.Changed += OnSettingChanged;
             PowerManager.PowerSourceKindChanged += OnPowerSourceChanged;
             ApplySettings();
@@ -79,6 +86,10 @@ public sealed class PlayerSession : IDisposable
         {
             App.Settings.Changed -= OnSettingChanged;
             PowerManager.PowerSourceKindChanged -= OnPowerSourceChanged;
+            if (_dispatcher is not null)
+            {
+                _dispatcher.AudioDevicesChanged -= OnAudioDevicesChanged;
+            }
             if (_display is not null)
             {
                 _display.Changed -= OnDisplayRefreshChanged;
@@ -188,9 +199,16 @@ public sealed class PlayerSession : IDisposable
     /// Non-blocking.
     /// </summary>
     /// <exception cref="MpvException">The core is shutting down.</exception>
-    public void Open(string path, double? startAt = null, string? fileOptions = null)
+    public void Open(string path, double? startAt = null, string? fileOptions = null, bool restoredAtEnd = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
+        // Drop any in-flight/coalesced seek from the previous file so its reply cannot land on the newly opened file.
+        _seekCoalescer.Reset();
+        if (restoredAtEnd)
+        {
+            _fileEnd.SuppressCurrentEnd();
+            _loop.SuppressCurrentEnd();
+        }
         // <c>start</c> is global and sticks, so every open sets it, to "none" when there is nothing to resume.
         string start = startAt is { } seconds
             ? seconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)
@@ -199,9 +217,10 @@ public sealed class PlayerSession : IDisposable
         // The mix names this file's tracks; the next file picks its own track again.
         SetMix(null, restoreTrack: null);
         _settingsSync.PrepareForAudioRestart();
+        string nativePath = MediaPaths.ToNativePath(path);
         _context.CommandAsync(string.IsNullOrEmpty(fileOptions)
-            ? new MpvCommand("loadfile", path, "replace")
-            : new MpvCommand("loadfile", path, "replace", "-1", fileOptions)); // -1: the playlist index mpv 0.38+ expects before options
+            ? new MpvCommand("loadfile", nativePath, "replace")
+            : new MpvCommand("loadfile", nativePath, "replace", "-1", fileOptions)); // -1: the playlist index mpv 0.38+ expects before options
     }
 
     /// <summary>Call before switching the audio track or the mix, which rebuild the audio filters. Non-blocking.</summary>
@@ -254,6 +273,7 @@ public sealed class PlayerSession : IDisposable
     /// <exception cref="MpvException">The core is shutting down.</exception>
     public void Stop()
     {
+        _seekCoalescer.Reset();
         _context.CommandAsync(new MpvCommand("set", "pause", "yes"));
         _context.CommandAsync(new MpvCommand("seek", "0", "absolute+exact"));
     }
@@ -330,6 +350,10 @@ public sealed class PlayerSession : IDisposable
         if (e.Key == SettingKeys.AudioOutputDevice)
         {
             _settingsSync.PrepareForAudioRestart();
+            if (AudioDeviceList.NormalizeSettingValue(App.Settings.Current.AudioOutputDevice).Length > 0)
+            {
+                _audioDevices = AudioDeviceList.Read(_context);
+            }
         }
         ApplySettings();
         SendSubtitleMargin();
@@ -338,6 +362,41 @@ public sealed class PlayerSession : IDisposable
             SendDisplayRefresh();
         }
         UpdateWake();
+    }
+
+    private string ResolveAudioDevice(string requestedMpvValue)
+    {
+        string normalized = AudioDeviceList.NormalizeSettingValue(requestedMpvValue);
+        if (normalized.Length == 0)
+        {
+            return "auto";
+        }
+        AudioDeviceList? known = _audioDevices;
+        return known is null ? normalized : known.ResolveEffectiveMpvValue(normalized);
+    }
+
+    private void OnAudioDevicesChanged(object? sender, EventArgs e)
+    {
+        if (_disposed || AudioDeviceList.NormalizeSettingValue(App.Settings.Current.AudioOutputDevice).Length == 0)
+        {
+            return;
+        }
+
+        int version = Interlocked.Increment(ref _audioDeviceRefreshVersion);
+        _ = Task.Run(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            AudioDeviceList devices = AudioDeviceList.Read(_context);
+            if (_disposed || version != Volatile.Read(ref _audioDeviceRefreshVersion))
+            {
+                return;
+            }
+            _audioDevices = devices;
+            ApplySettings();
+        });
     }
 
     /// <summary>UI thread: the screen stays awake only while a file plays and the setting is on.</summary>
@@ -446,6 +505,7 @@ public sealed class PlayerSession : IDisposable
         _disposed = true;
         App.Settings.Changed -= OnSettingChanged;
         PowerManager.PowerSourceKindChanged -= OnPowerSourceChanged;
+        _dispatcher.AudioDevicesChanged -= OnAudioDevicesChanged;
         if (_display is not null)
         {
             _display.Changed -= OnDisplayRefreshChanged;

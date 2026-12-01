@@ -29,10 +29,6 @@ public sealed partial class MainPage
         Failed,
     }
 
-    /// <summary>Where playback was when the engine restarted. <see cref="Position"/> is null while the file was still loading.</summary>
-    private sealed record PlaybackCarryOver(
-        string? Path, double? Position, bool Paused, double Volume, double Speed, bool Looping, TrackChoices? Tracks, string? OriginalWebLink = null);
-
     private PlayerSession? _session;
     private StartupPhase _startup = StartupPhase.Starting;
     private string? _startupError;
@@ -243,12 +239,17 @@ public sealed partial class MainPage
         if (_session is { } session)
         {
             PlayerViewModel vm = session.ViewModel;
-            string? path = _pendingOpen ?? _currentPath;
-            bool playing = HasVideo && _pendingOpen is null;
-            string? webLink = _currentWebLink;
-            _carryOver = new PlaybackCarryOver(
-                path, playing ? vm.Position : null, playing && vm.IsPaused, vm.Volume, vm.Speed, vm.IsLooping, _trackChoices, webLink);
-            _pendingOpen = path;
+            string? pendingPath = _pendingOpen ?? _pendingOpenRequest?.Path;
+            string? webLink = _pendingOpenRequest?.Link?.WebLink ?? _currentWebLink;
+            _carryOver = PlaybackCarryOver.Capture(
+                vm.State,
+                vm.IsLooping,
+                _currentPath,
+                pendingPath,
+                webLink,
+                _trackChoices);
+            _pendingOpenRequest = null;
+            _pendingOpen = _carryOver.Path;
             SaveResumePosition(background: true);
             session.ViewModel.PropertyChanged -= OnViewModelChanged;
             session.FileEnded -= OnFileEnded;

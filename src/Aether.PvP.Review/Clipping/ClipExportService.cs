@@ -96,6 +96,12 @@ public sealed class ClipExportService : IDisposable
             catch (OperationCanceledException)
             {
                 Kill(process);
+                try
+                {
+                    using var exitCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                    await process.WaitForExitAsync(exitCts.Token).ConfigureAwait(false);
+                }
+                catch { /* best effort */ }
                 _isFfmpegAvailable = false;
                 _ffmpegVersionLine = null;
                 if (ct.IsCancellationRequested) throw;
@@ -133,6 +139,8 @@ public sealed class ClipExportService : IDisposable
         bool committed = false;
         try
         {
+            token.ThrowIfCancellationRequested();
+
             Process process;
             try
             {
@@ -157,7 +165,14 @@ public sealed class ClipExportService : IDisposable
                 {
                     Kill(process);
                     // The .part can't be deleted while ffmpeg still holds it open.
-                    await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+                    try
+                    {
+                        using var exitCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                        await process.WaitForExitAsync(exitCts.Token).ConfigureAwait(false);
+                    }
+                    catch { /* best effort */ }
+                    _ = ObservePipeAsync(drainOutput);
+                    _ = ObservePipeAsync(stderr);
                     throw;
                 }
 
@@ -371,8 +386,29 @@ public sealed class ClipExportService : IDisposable
         try { process.Kill(entireProcessTree: true); } catch { /* already exited */ }
     }
 
+    private static async Task ObservePipeAsync(Task task)
+    {
+        try { await task.ConfigureAwait(false); } catch { /* pipe closed on cancel */ }
+    }
+
     private static void TryDelete(string path)
     {
-        try { if (File.Exists(path)) File.Delete(path); } catch { /* best effort */ }
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            try
+            {
+                if (!File.Exists(path)) return;
+                File.Delete(path);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 3)
+            {
+                Thread.Sleep(20);
+            }
+            catch
+            {
+                return;
+            }
+        }
     }
 }

@@ -27,6 +27,7 @@ public sealed class SeekThumbnailService : IDisposable
     private readonly Dictionary<string, Task<DecodedSheet?>> _inFlightSheets = new(StringComparer.Ordinal);
 
     private int _generation;
+    private int _latestBucket = -1;
     private string? _localPath;
     private StreamStoryboard? _storyboard;
     private bool _disposed;
@@ -47,6 +48,7 @@ public sealed class SeekThumbnailService : IDisposable
     public void SetLocalSource(string? path)
     {
         Interlocked.Increment(ref _generation);
+        Volatile.Write(ref _latestBucket, -1);
         _storyboard = null;
         _sheetCache.Clear();
         _streamFrameCache.Clear();
@@ -62,6 +64,7 @@ public sealed class SeekThumbnailService : IDisposable
     public void SetStreamSource(IReadOnlyList<StreamStoryboard>? storyboards)
     {
         Interlocked.Increment(ref _generation);
+        Volatile.Write(ref _latestBucket, -1);
         _localPath = null;
         _localDecoder.Reset();
         _localDecoder.ClearCache();
@@ -72,12 +75,20 @@ public sealed class SeekThumbnailService : IDisposable
     public void ClearSource()
     {
         Interlocked.Increment(ref _generation);
+        Volatile.Write(ref _latestBucket, -1);
         _localPath = null;
         _storyboard = null;
         _localDecoder.Reset();
         _localDecoder.ClearCache();
         _sheetCache.Clear();
         _streamFrameCache.Clear();
+    }
+
+    /// <summary>Aborts any in-flight hover decode when the hover bubble closes without tearing down the warm core.</summary>
+    public void CancelPending()
+    {
+        Volatile.Write(ref _latestBucket, -1);
+        _localDecoder.CancelPending();
     }
 
     /// <summary>
@@ -92,10 +103,12 @@ public sealed class SeekThumbnailService : IDisposable
         }
 
         int gen = Volatile.Read(ref _generation);
+        Volatile.Write(ref _latestBucket, bucket);
         if (_localPath is { } localPath)
         {
             if (_localDecoder.TryGetCached(localPath, bucket, out ThumbnailFrame cachedLocal))
             {
+                _localDecoder.CancelPending();
                 return cachedLocal;
             }
 
@@ -138,6 +151,7 @@ public sealed class SeekThumbnailService : IDisposable
         }
         _disposed = true;
         Interlocked.Increment(ref _generation);
+        Volatile.Write(ref _latestBucket, -1);
         _localDecoder.Dispose();
         _sheetCache.Clear();
         _streamFrameCache.Clear();
@@ -146,9 +160,13 @@ public sealed class SeekThumbnailService : IDisposable
     private void OnLocalFrameDecoded(string path, int bucket, ThumbnailFrame frame)
     {
         int gen = Volatile.Read(ref _generation);
+        if (_disposed || bucket != Volatile.Read(ref _latestBucket))
+        {
+            return;
+        }
         _dispatcher.TryEnqueue(() =>
         {
-            if (_disposed || gen != Volatile.Read(ref _generation))
+            if (_disposed || gen != Volatile.Read(ref _generation) || bucket != Volatile.Read(ref _latestBucket))
             {
                 return;
             }
@@ -173,9 +191,13 @@ public sealed class SeekThumbnailService : IDisposable
         }
 
         _streamFrameCache.Set((generation, bucket), frame);
+        if (bucket != Volatile.Read(ref _latestBucket))
+        {
+            return;
+        }
         _dispatcher.TryEnqueue(() =>
         {
-            if (!_disposed && generation == Volatile.Read(ref _generation))
+            if (!_disposed && generation == Volatile.Read(ref _generation) && bucket == Volatile.Read(ref _latestBucket))
             {
                 _onFrameReady(generation, bucket, frame);
             }

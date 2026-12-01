@@ -102,6 +102,55 @@ public sealed class AudioDeviceList
         return normalized.Length == 0 ? "auto" : normalized;
     }
 
+    /// <summary>True when <paramref name="settingValue"/> refers to an active endpoint in <see cref="Devices"/> (or system default).</summary>
+    public bool ContainsDevice(string? settingValue)
+    {
+        string normalized = NormalizeSettingValue(settingValue);
+        if (normalized.Length == 0)
+        {
+            return true;
+        }
+
+        foreach (AudioDevice device in Devices)
+        {
+            if (string.Equals(NormalizeSettingValue(device.Name), normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Resolves <paramref name="settingValue"/> to a safe libmpv <c>audio-device</c> value against <see cref="Devices"/>:
+    /// returns the normalized device ID when currently present, or falls back to <c>"auto"</c> when unplugged/unavailable
+    /// so playback never stalls or mutes.
+    /// </summary>
+    public string ResolveEffectiveMpvValue(string? settingValue)
+    {
+        string normalized = NormalizeSettingValue(settingValue);
+        if (normalized.Length == 0)
+        {
+            return "auto";
+        }
+        return ContainsDevice(normalized) ? normalized : "auto";
+    }
+
+    /// <summary>
+    /// Queries <paramref name="context"/> only when a specific endpoint is requested, falling back to <c>"auto"</c>
+    /// if the saved endpoint is unavailable or the core is shutting down.
+    /// </summary>
+    public static string ResolveEffectiveMpvValue(MpvContext context, string? settingValue)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        string normalized = NormalizeSettingValue(settingValue);
+        if (normalized.Length == 0)
+        {
+            return "auto";
+        }
+        return Read(context).ResolveEffectiveMpvValue(normalized);
+    }
+
     /// <summary>
     /// Builds display options with System default first, enumerated active endpoints (omitting duplicate <c>auto</c>),
     /// and the saved endpoint appended as unavailable when unplugged.

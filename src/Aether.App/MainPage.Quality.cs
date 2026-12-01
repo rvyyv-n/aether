@@ -207,8 +207,7 @@ public sealed partial class MainPage
 
             PlayerViewModel vm = session.ViewModel;
             bool playing = HasVideo;
-            var carry = new PlaybackCarryOver(
-                _currentPath, playing ? vm.Position : null, playing && vm.IsPaused, vm.Volume, vm.Speed, vm.IsLooping, _trackChoices, link);
+            PlaybackCarryOver carry = PlaybackCarryOver.Capture(vm.State, vm.IsLooping, _currentPath, pendingPath: null, link, _trackChoices);
             IReadOnlyList<QualityOption> qualities = QualityOptions.From(resolved.Formats);
             string title = _streamTitle ?? WebLink.Host(link) ?? link;
             Open(resolved.StreamUrl, carry, new OpenedLink(

@@ -7,9 +7,10 @@ namespace Aether.Core.Playback.Settings;
 /// from the last send, so a burst of changes (Reset all) costs one pass. Any thread; calls are serialised, and
 /// <c>send</c> must not block.
 /// </summary>
-public sealed class MpvSettingsSync(Action<string[]> send)
+public sealed class MpvSettingsSync(Action<string[]> send, Func<string, string>? resolveAudioDevice = null)
 {
     private readonly Action<string[]> _send = send ?? throw new ArgumentNullException(nameof(send));
+    private readonly Func<string, string>? _resolveAudioDevice = resolveAudioDevice;
     private readonly object _gate = new();
     private readonly Dictionary<string, string> _sent = new(StringComparer.Ordinal);
     private bool _normalising;
@@ -29,12 +30,19 @@ public sealed class MpvSettingsSync(Action<string[]> send)
         {
             foreach (KeyValuePair<string, string> property in plan.Properties)
             {
-                if (_sent.TryGetValue(property.Key, out string? last) && last == property.Value)
+                string value = property.Key == "audio-device" && _resolveAudioDevice is not null
+                    ? _resolveAudioDevice(property.Value)
+                    : property.Value;
+                if (_sent.TryGetValue(property.Key, out string? last) && last == value)
                 {
                     continue;
                 }
-                _send(["set", property.Key, property.Value]);
-                _sent[property.Key] = property.Value;
+                if (property.Key == "audio-device" && _sent.ContainsKey("audio-device"))
+                {
+                    PrepareForAudioRestartLocked();
+                }
+                _send(["set", property.Key, value]);
+                _sent[property.Key] = value;
             }
 
             if (plan.NormaliseVolume != _normalising)
@@ -87,14 +95,19 @@ public sealed class MpvSettingsSync(Action<string[]> send)
     {
         lock (_gate)
         {
-            if (_equalizer is not null && !_equalizer.Equals(_equalizerEntry))
+            PrepareForAudioRestartLocked();
+        }
+    }
+
+    private void PrepareForAudioRestartLocked()
+    {
+        if (_equalizer is not null && !_equalizer.Equals(_equalizerEntry))
+        {
+            foreach (string[] command in Equalizer.Commands(null, _equalizer))
             {
-                foreach (string[] command in Equalizer.Commands(null, _equalizer))
-                {
-                    _send(command);
-                }
-                _equalizerEntry = _equalizer;
+                _send(command);
             }
+            _equalizerEntry = _equalizer;
         }
     }
 }

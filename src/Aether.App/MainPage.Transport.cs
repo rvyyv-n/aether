@@ -27,6 +27,7 @@ public sealed partial class MainPage
     {
         SeekBar.SeekRequested += OnSeekRequested;
         SeekBar.PreviewRequested += OnSeekPreviewRequested;
+        SeekBar.PreviewClosed += OnSeekPreviewClosed;
         foreach (double option in PlaybackSpeed.Options)
         {
             var item = new ToggleMenuFlyoutItem
@@ -168,6 +169,8 @@ public sealed partial class MainPage
             SeekBar.SetPreviewFrame(bucket, frame.Width, frame.Height, frame.BgraPixels);
         }
     }
+
+    private void OnSeekPreviewClosed() => _thumbnails?.CancelPending();
 
     private void OnThumbnailReady(int generation, int bucket, ThumbnailFrame frame)
     {
