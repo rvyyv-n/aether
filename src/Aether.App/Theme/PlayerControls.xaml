@@ -23,7 +23,6 @@
     <FontFamily x:Key="AetherMonoFont">Cascadia Mono, Cascadia Code, Consolas</FontFamily>
 
     <!--  Non-startup radii  -->
-    <CornerRadius x:Key="AetherBadgeCornerRadius">3</CornerRadius>
     <CornerRadius x:Key="AetherTransportButtonCornerRadius">6</CornerRadius>
     <CornerRadius x:Key="AetherSidebarItemCornerRadius">18</CornerRadius>
 
@@ -36,17 +35,12 @@
     <x:Double x:Key="AetherSizeOsdHeight">88</x:Double>
     <x:Double x:Key="AetherSizeOsdSlimHeight">48</x:Double>
     <x:Double x:Key="AetherSizeOsdGap">8</x:Double>
-    <x:Double x:Key="AetherSizeOsdBottom">24</x:Double>
-    <x:Double x:Key="AetherSizeOsdSideMargin">16</x:Double>
     <x:Double x:Key="AetherSizeDialogWidth">440</x:Double>
     <x:Double x:Key="AetherSizeProgressRing">40</x:Double>
     <x:Double x:Key="AetherSizeVolumeSlider">72</x:Double>
-    <x:Double x:Key="AetherSizeQualityPill">32</x:Double>
     <x:Double x:Key="AetherSizeSeekHitArea">32</x:Double>
     <x:Double x:Key="AetherSizeSeekThumb">12</x:Double>
-    <x:Double x:Key="AetherSizeSeekBubble">24</x:Double>
     <x:Double x:Key="AetherSizeClipRange">20</x:Double>
-    <x:Double x:Key="AetherSizeClipChip">40</x:Double>
     <x:Double x:Key="AetherSizeClipDrawerWidth">360</x:Double>
     <x:Double x:Key="AetherSizeClipThumbWidth">64</x:Double>
     <x:Double x:Key="AetherSizeClipThumbHeight">36</x:Double>
@@ -54,7 +48,6 @@
     <x:Double x:Key="AetherSizeSpeedPill">40</x:Double>
     <x:Double x:Key="AetherSizeSidebarWidth">48</x:Double>
     <x:Double x:Key="AetherSizeSidebarItem">36</x:Double>
-    <x:Double x:Key="AetherSizeSidebarPadding">6</x:Double>
     <x:Double x:Key="AetherSizeContextMenu">276</x:Double>
     <x:Double x:Key="AetherSizeMenuMaxWidth">320</x:Double>
     <x:Double x:Key="AetherSizeTracksFlyout">536</x:Double>
@@ -68,7 +61,6 @@
     <x:Double x:Key="AetherSizeToastMaxWidth">360</x:Double>
     <x:Double x:Key="AetherSizeTourCard">320</x:Double>
     <x:Double x:Key="AetherSizeLanCode">200</x:Double>
-    <x:Double x:Key="AetherSizeMenuMaxHeightInset">16</x:Double>
 
     <!--  Text styles  -->
     <Style x:Key="AetherTimecodeTextStyle" BasedOn="{StaticResource AetherBodyTextStyle}" TargetType="TextBlock">

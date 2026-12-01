@@ -141,10 +141,13 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
             _wakeSignal.Set();
         }
 
-        worker?.Join(TimeSpan.FromSeconds(2));
+        bool exited = worker is null || worker.Join(TimeSpan.FromSeconds(2));
         _cache.Clear();
-        _wakeSignal.Dispose();
-        _renderSignal.Dispose();
+        if (exited)
+        {
+            _wakeSignal.Dispose();
+            _renderSignal.Dispose();
+        }
     }
 
     private void WorkerLoop()
@@ -487,14 +490,6 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
             }
             return !string.Equals(_pending.Path, currentPath, StringComparison.OrdinalIgnoreCase)
                 || (currentBucket is { } b && _pending.Bucket != b);
-        }
-    }
-
-    private bool IsDisposedOrReset()
-    {
-        lock (_gate)
-        {
-            return _disposed || _resetRequested;
         }
     }
 

@@ -210,11 +210,21 @@ internal sealed unsafe class VideoFrameCache : IDisposable
     /// <summary>Render thread, context current.</summary>
     public void Dispose()
     {
+        if (_texture == 0 && _fbo == 0)
+        {
+            return;
+        }
         uint* names = stackalloc uint[1];
-        names[0] = _texture;
-        _glDeleteTextures(1, names);
-        names[0] = _fbo;
-        _glDeleteFramebuffers(1, names);
+        if (_texture != 0)
+        {
+            names[0] = _texture;
+            _glDeleteTextures(1, names);
+        }
+        if (_fbo != 0)
+        {
+            names[0] = _fbo;
+            _glDeleteFramebuffers(1, names);
+        }
         (_texture, _fbo, _width, _height, _capacityWidth, _capacityHeight) = (0, 0, 0, 0, 0, 0);
     }
 }

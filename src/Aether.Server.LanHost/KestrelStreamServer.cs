@@ -16,6 +16,15 @@ namespace Aether.Server.LanHost;
 
 public sealed class KestrelStreamServer : IAsyncDisposable
 {
+    private const string DefaultCsp =
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+    private const string FaviconCsp =
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+    private const string WatchPageCsp =
+        "default-src 'self'; media-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+    private static readonly byte[] FaviconBytes = LoadEmbeddedBytes("favicon.svg");
+
     private WebApplication? _app;
     private string? _currentlyHostedFilePath;
     private readonly IPAddress _bindAddress;
@@ -43,6 +52,18 @@ public sealed class KestrelStreamServer : IAsyncDisposable
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseKestrel(options => options.Listen(_bindAddress, ActivePort));
         _app = builder.Build();
+
+        // Baseline security headers on every response (including 401/404); endpoints with richer content override CSP.
+        _app.Use(async (HttpContext context, RequestDelegate next) =>
+        {
+            IHeaderDictionary headers = context.Response.Headers;
+            headers.CacheControl = "no-store";
+            headers.XContentTypeOptions = "nosniff";
+            headers.XFrameOptions = "DENY";
+            headers["Referrer-Policy"] = "no-referrer";
+            headers.ContentSecurityPolicy = DefaultCsp;
+            await next(context);
+        });
 
         _app.Use(async (HttpContext context, RequestDelegate next) =>
         {
@@ -74,14 +95,16 @@ public sealed class KestrelStreamServer : IAsyncDisposable
         });
 
         // The browser tab icon; made by tools/make_app_icon.py, follows the phone's light or dark setting.
-        _app.MapGet("/favicon.svg", () =>
-            Results.Stream(typeof(KestrelStreamServer).Assembly.GetManifestResourceStream("favicon.svg")!, "image/svg+xml"));
+        _app.MapGet("/favicon.svg", (HttpContext context) =>
+        {
+            context.Response.Headers.ContentSecurityPolicy = FaviconCsp;
+            return Results.Bytes(FaviconBytes, "image/svg+xml");
+        });
 
         // Lightweight connectivity probe for the phone player's connection badge; excluded from watcher counting.
-        _app.MapGet("/ping", (HttpContext context, string? t) =>
+        _app.MapGet("/ping", (string? t) =>
         {
             if (!IsValidToken(t)) return Results.Unauthorized();
-            context.Response.Headers.CacheControl = "no-store";
             return Results.NoContent();
         });
 
@@ -94,13 +117,7 @@ public sealed class KestrelStreamServer : IAsyncDisposable
             string? fileTitle = activePath is null ? null : Path.GetFileNameWithoutExtension(activePath);
             string title = string.IsNullOrWhiteSpace(fileTitle) ? "Aether" : fileTitle;
 
-            IHeaderDictionary headers = context.Response.Headers;
-            headers.CacheControl = "no-store";
-            headers.XContentTypeOptions = "nosniff";
-            headers["Referrer-Policy"] = "no-referrer";
-            headers.ContentSecurityPolicy =
-                "default-src 'self'; media-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'";
-
+            context.Response.Headers.ContentSecurityPolicy = WatchPageCsp;
             return Results.Content(WatchPage.Build(t!, mime, title), "text/html; charset=utf-8");
         });
 
@@ -166,6 +183,15 @@ public sealed class KestrelStreamServer : IAsyncDisposable
 
     private bool IsValidToken(string? t) =>
         t is not null && CryptographicOperations.FixedTimeEquals(Utf8.GetBytes(t), Utf8.GetBytes(SessionToken));
+
+    private static byte[] LoadEmbeddedBytes(string resourceName)
+    {
+        using Stream stream = typeof(KestrelStreamServer).Assembly.GetManifestResourceStream(resourceName)
+            ?? throw new InvalidOperationException($"Embedded resource '{resourceName}' was not found.");
+        using var ms = new MemoryStream();
+        stream.CopyTo(ms);
+        return ms.ToArray();
+    }
 
     private static string ContentTypeFor(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {

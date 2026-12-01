@@ -86,7 +86,6 @@
             <Color x:Key="AetherFillDropTargetColor">#0AFFFFFF</Color>
             <Color x:Key="AetherFillRangeColor">#33FFFFFF</Color>
             <Color x:Key="AetherFillInputColor">#0FFFFFFF</Color>
-            <Color x:Key="AetherFillSelectionColor">#33FFFFFF</Color>
             <Color x:Key="AetherFillProgressTrackColor">#1FFFFFFF</Color>
             <Color x:Key="AetherFillProgressValueColor">#FFFFFFFF</Color>
             <Color x:Key="AetherStrokeSurfaceColor">#1AFFFFFF</Color>
@@ -135,7 +134,6 @@
             <SolidColorBrush x:Key="AetherFillDropTargetBrush" Color="#0AFFFFFF" />
             <SolidColorBrush x:Key="AetherFillRangeBrush" Color="#33FFFFFF" />
             <SolidColorBrush x:Key="AetherFillInputBrush" Color="#0FFFFFFF" />
-            <SolidColorBrush x:Key="AetherFillSelectionBrush" Color="#33FFFFFF" />
             <SolidColorBrush x:Key="AetherFillProgressTrackBrush" Color="#1FFFFFFF" />
             <SolidColorBrush x:Key="AetherFillProgressValueBrush" Color="#FFFFFFFF" />
             <SolidColorBrush x:Key="AetherStrokeSurfaceBrush" Color="#1AFFFFFF" />
@@ -224,7 +222,6 @@
             <Color x:Key="AetherFillDropTargetColor">#0AFFFFFF</Color>
             <Color x:Key="AetherFillRangeColor">#33FFFFFF</Color>
             <Color x:Key="AetherFillInputColor">#0FFFFFFF</Color>
-            <Color x:Key="AetherFillSelectionColor">#33FFFFFF</Color>
             <Color x:Key="AetherFillProgressTrackColor">#1FFFFFFF</Color>
             <Color x:Key="AetherFillProgressValueColor">#FFFFFFFF</Color>
             <Color x:Key="AetherStrokeSurfaceColor">#1AFFFFFF</Color>
@@ -273,7 +270,6 @@
             <SolidColorBrush x:Key="AetherFillDropTargetBrush" Color="#0AFFFFFF" />
             <SolidColorBrush x:Key="AetherFillRangeBrush" Color="#33FFFFFF" />
             <SolidColorBrush x:Key="AetherFillInputBrush" Color="#0FFFFFFF" />
-            <SolidColorBrush x:Key="AetherFillSelectionBrush" Color="#33FFFFFF" />
             <SolidColorBrush x:Key="AetherFillProgressTrackBrush" Color="#1FFFFFFF" />
             <SolidColorBrush x:Key="AetherFillProgressValueBrush" Color="#FFFFFFFF" />
             <SolidColorBrush x:Key="AetherStrokeSurfaceBrush" Color="#1AFFFFFF" />
@@ -362,7 +358,6 @@
             <Color x:Key="AetherFillDropTargetColor">#0A000000</Color>
             <Color x:Key="AetherFillRangeColor">#26000000</Color>
             <Color x:Key="AetherFillInputColor">#0F000000</Color>
-            <Color x:Key="AetherFillSelectionColor">#33000000</Color>
             <Color x:Key="AetherFillProgressTrackColor">#1F000000</Color>
             <Color x:Key="AetherFillProgressValueColor">#FF0E1014</Color>
             <Color x:Key="AetherStrokeSurfaceColor">#14000000</Color>
@@ -411,7 +406,6 @@
             <SolidColorBrush x:Key="AetherFillDropTargetBrush" Color="#0A000000" />
             <SolidColorBrush x:Key="AetherFillRangeBrush" Color="#26000000" />
             <SolidColorBrush x:Key="AetherFillInputBrush" Color="#0F000000" />
-            <SolidColorBrush x:Key="AetherFillSelectionBrush" Color="#33000000" />
             <SolidColorBrush x:Key="AetherFillProgressTrackBrush" Color="#1F000000" />
             <SolidColorBrush x:Key="AetherFillProgressValueBrush" Color="#FF0E1014" />
             <SolidColorBrush x:Key="AetherStrokeSurfaceBrush" Color="#14000000" />

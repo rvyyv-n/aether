@@ -52,10 +52,6 @@ public sealed partial class MainPage
     /// <summary>Waits up to <paramref name="timeoutMilliseconds"/> for a stopping server to let go of its port.</summary>
     internal static void WaitForLanServerStop(int timeoutMilliseconds) => s_lanServerStopping.Wait(timeoutMilliseconds);
 
-    private void InitializeLanStream()
-    {
-    }
-
     private void EnsureLanStreamOverlay()
     {
         if (LanStreamOverlay is not null)

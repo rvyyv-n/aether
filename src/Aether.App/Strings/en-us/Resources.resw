@@ -63,9 +63,6 @@
   <data name="App_Name" xml:space="preserve">
     <value>Aether</value>
   </data>
-  <data name="App_Badge" xml:space="preserve">
-    <value>Alpha</value>
-  </data>
   <data name="TitleBar_SettingsTooltip" xml:space="preserve">
     <value>Settings (Ctrl+,)</value>
   </data>

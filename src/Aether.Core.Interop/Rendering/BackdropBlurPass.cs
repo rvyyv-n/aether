@@ -186,6 +186,7 @@ internal sealed unsafe class BackdropBlurPass : IDisposable
 
     private readonly Targets[] _targets = new Targets[BackdropSource.SlotCount];
     private bool _failed;
+    private bool _disposed;
     private bool _hasDrawn;
     private bool _lastDrawAllocatedTargets;
     private bool _lastDrawWasFirst;
@@ -757,22 +758,39 @@ internal sealed unsafe class BackdropBlurPass : IDisposable
     /// <summary>Render thread, context current.</summary>
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
         uint* names = stackalloc uint[3];
         for (int i = 0; i < _targets.Length; i++)
         {
             ref Targets t = ref _targets[i];
-            names[0] = t.Half;
-            names[1] = t.A;
-            names[2] = t.B;
-            _glDeleteTextures(3, names);
-            names[0] = t.HalfFbo;
-            names[1] = t.AFbo;
-            names[2] = t.BFbo;
-            _glDeleteFramebuffers(3, names);
+            if (t.Half != 0 || t.A != 0 || t.B != 0)
+            {
+                names[0] = t.Half;
+                names[1] = t.A;
+                names[2] = t.B;
+                _glDeleteTextures(3, names);
+            }
+            if (t.HalfFbo != 0 || t.AFbo != 0 || t.BFbo != 0)
+            {
+                names[0] = t.HalfFbo;
+                names[1] = t.AFbo;
+                names[2] = t.BFbo;
+                _glDeleteFramebuffers(3, names);
+            }
             t = default;
         }
-        _glDeleteProgram(_blurProgram);
-        _glDeleteProgram(_compositeProgram);
+        if (_blurProgram != 0)
+        {
+            _glDeleteProgram(_blurProgram);
+        }
+        if (_compositeProgram != 0)
+        {
+            _glDeleteProgram(_compositeProgram);
+        }
         _blurProgram = _compositeProgram = 0;
     }
 }
