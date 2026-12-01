@@ -114,6 +114,7 @@ public sealed unsafe class MpvRenderLoop : IDisposable
     private long _blurFrames;
     private double _prevGenBlurTotalMs;
     private long _prevGenBlurFrames;
+    private readonly GpuFrameTimeAccumulator _gpuStats = new();
 
     // Render-thread state.
     private D3D11DeviceManager? _device;
@@ -168,6 +169,9 @@ public sealed unsafe class MpvRenderLoop : IDisposable
 
     /// <summary>Total frames where the backdrop blur pass drew at least one card.</summary>
     public long BlurPassFrames => Volatile.Read(ref _blurFrames);
+
+    /// <summary>Snapshot of cold-first-frame and steady-state GPU frame-time percentiles and spike counts.</summary>
+    public GpuFrameTimeSnapshot GetGpuFrameTimeSnapshot() => _gpuStats.CreateSnapshot();
 
     /// <summary>Starts the render thread. Once only.</summary>
     public void Start()
@@ -512,7 +516,7 @@ public sealed unsafe class MpvRenderLoop : IDisposable
         try
         {
             device = _options.DeviceFactory?.Invoke(_options.Device) ?? D3D11DeviceManager.Create(_options.Device);
-            gpuTimer = D3D11GpuTimer.TryCreate(device);
+            gpuTimer = D3D11GpuTimer.TryCreate(device, _gpuStats);
 
             double w, h;
             float sx, sy;
@@ -600,6 +604,7 @@ public sealed unsafe class MpvRenderLoop : IDisposable
 
         if (gpuTimer is not null)
         {
+            gpuTimer.PollCompleted();
             long samples = gpuTimer.SampleCount;
             if (samples > 0)
             {

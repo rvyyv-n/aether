@@ -45,7 +45,6 @@ public sealed partial class MainPage
         _bar.Changed += (_, _) => ApplyBarProgress();
         _subtitleLift = new MotionTween(0);
         _subtitleLift.Changed += (_, _) => UpdateSubtitleLift();
-        VideoSurface.SizeChanged += (_, _) => UpdateSubtitleLift();
         foreach (FrameworkElement element in new FrameworkElement[] { ButtonRow, LeftGroup, CentreGroup, RightGroup })
         {
             element.SizeChanged += (_, _) => MeasureBarSlides();
@@ -65,6 +64,10 @@ public sealed partial class MainPage
     /// <summary>Applies user-configured optional bar control visibility and order (12.3) while keeping slim-pill anchors fixed.</summary>
     internal void ApplyTransportBarLayout()
     {
+        if (Osd is null)
+        {
+            return;
+        }
         IReadOnlyList<TransportBarItem> items = TransportBarLayout.Parse(App.Settings.Current.TransportBarControls);
         var enabled = new List<TransportBarControl>(items.Count);
         bool skipVisible = false;
@@ -211,6 +214,10 @@ public sealed partial class MainPage
 
     private void ApplyBarLookMode(LookCornerRadii radii)
     {
+        if (Osd is null)
+        {
+            return;
+        }
         Osd.CornerRadius = new CornerRadius(radii.Transport);
         PlayPauseButton.CornerRadius = new CornerRadius(radii.PlayButton);
         var btnRadius = new CornerRadius(radii.TransportButton);
@@ -228,7 +235,7 @@ public sealed partial class MainPage
     private void SyncBar()
     {
         bool expanded = _chrome.IsExpanded;
-        if (_bar is null || _barExtras is null || expanded == _barExpanded)
+        if (Osd is null || _bar is null || _barExtras is null || expanded == _barExpanded)
         {
             return;
         }
@@ -258,7 +265,7 @@ public sealed partial class MainPage
     /// </summary>
     private void SyncSubtitleLift()
     {
-        if (_subtitleLift is null)
+        if (_subtitleLift is null || Osd is null)
         {
             return;
         }
@@ -278,7 +285,7 @@ public sealed partial class MainPage
 
     private void UpdateSubtitleLift()
     {
-        if (_subtitleLift is null || _session is not { } session)
+        if (_subtitleLift is null || _session is not { } session || Osd is null || VideoSurface is null)
         {
             return;
         }
@@ -290,6 +297,10 @@ public sealed partial class MainPage
     /// <summary>Where Play, Mute and the seek row sit in the slim pill, from the full card's layout.</summary>
     private void MeasureBarSlides()
     {
+        if (Osd is null)
+        {
+            return;
+        }
         double playSlim = LeftGroup.ActualOffset.X + OpenButton.ActualOffset.X + OpenButton.ActualWidth + ButtonGap;
         _playSlide = playSlim - (CentreGroup.ActualOffset.X + PlayPauseButton.ActualOffset.X);
         double volumeSlim = RightGroup.ActualOffset.X + FullScreenButton.ActualOffset.X - ButtonGap - VolumeButton.ActualWidth;
@@ -301,7 +312,7 @@ public sealed partial class MainPage
 
     private void ApplyBarProgress()
     {
-        if (_bar is null || _barExtras is null)
+        if (_bar is null || _barExtras is null || Osd is null)
         {
             return;
         }

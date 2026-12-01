@@ -26,6 +26,7 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
 
     private readonly nint _context;
     private readonly QuerySlot[] _slots;
+    private readonly GpuFrameTimeAccumulator? _accumulator;
     private int _writeIndex;
     private int _activeSlot = -1;
     private bool _disposed;
@@ -37,10 +38,11 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
     private long _totalMsBits = BitConverter.DoubleToInt64Bits(0.0);
     private long _maxMsBits = BitConverter.DoubleToInt64Bits(0.0);
 
-    private D3D11GpuTimer(nint context, QuerySlot[] slots)
+    private D3D11GpuTimer(nint context, QuerySlot[] slots, GpuFrameTimeAccumulator? accumulator)
     {
         _context = context;
         _slots = slots;
+        _accumulator = accumulator;
     }
 
     ~D3D11GpuTimer() => ReleaseQueries();
@@ -77,7 +79,7 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
     /// Creates the 4-frame query ring on <paramref name="device"/>. Returns null if the driver refuses
     /// timestamp queries instead of failing video playback.
     /// </summary>
-    public static D3D11GpuTimer? TryCreate(D3D11DeviceManager device)
+    public static D3D11GpuTimer? TryCreate(D3D11DeviceManager device, GpuFrameTimeAccumulator? accumulator = null)
     {
         ArgumentNullException.ThrowIfNull(device);
         nint devPtr = device.DevicePointer;
@@ -99,7 +101,7 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
                     return null;
                 }
             }
-            return new D3D11GpuTimer(ctxPtr, slots);
+            return new D3D11GpuTimer(ctxPtr, slots, accumulator);
         }
         catch
         {
@@ -210,6 +212,7 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
             }
 
             double ms = (endTs - startTs) * 1000.0 / disjoint.Frequency;
+            _accumulator?.Record(ms);
             long nextCount = _sampleCount + 1;
             _totalMs += ms;
             if (ms > _maxMs || _sampleCount == 0)

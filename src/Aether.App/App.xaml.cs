@@ -8,22 +8,8 @@ using Aether.PvP.Review.Clipping;
 using Aether_App.Input;
 using Aether_App.Playback;
 using Microsoft.UI.Dispatching;
-using Microsoft.Windows.AppLifecycle;
-using Windows.ApplicationModel;
-using Windows.ApplicationModel.Activation;
-using Windows.Foundation;
-using Windows.Foundation.Collections;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Data;
-using Microsoft.UI.Xaml.Input;
-using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Navigation;
-using Microsoft.UI.Xaml.Shapes;
-
-// To learn more about WinUI, the WinUI project structure,
-// and more about our project templates, see: http://aka.ms/winui-project-info.
+using Microsoft.Windows.AppLifecycle;
 
 namespace Aether_App;
 
@@ -32,17 +18,31 @@ namespace Aether_App;
 /// </summary>
 public partial class App : Application
 {
-    // The longest the first window waits for the settings and window files before using the default size.
-    private static readonly TimeSpan RestoreWait = TimeSpan.FromMilliseconds(150);
+    // Bounded grace period if startup settings/window I/O is still in flight when the window is ready to show.
+    private static readonly TimeSpan RestoreWait = TimeSpan.FromMilliseconds(25);
 
     private static readonly object RedirectGate = new();
     private static MainWindow? s_window;
     private static DispatcherQueue? s_queue;
     private static string? s_earlyPath; // a file handed over before the window existed
     private static bool s_earlyActivation;
-    private static Task s_windowLoaded = Task.CompletedTask;
+    private static Task s_startupLoad = Task.CompletedTask;
     private static int s_startupPreloaded;
+    private static bool? s_mpvBinaryPresent;
+    private static int s_recentsLoadStarted;
+    private static int s_resumeLoadStarted;
+    private static int s_clipsLoadStarted;
+    private static bool s_xamlControlsLoaded;
+    private static bool s_playerStylesLoaded;
     private static bool s_settingsControlsLoaded;
+
+    private static readonly Lazy<SettingsStore> s_settings = new(() => new SettingsStore(CreateStorage(FileSettingsStorage.DefaultPath())));
+    private static readonly Lazy<ShortcutSettings> s_shortcuts = new(() => new ShortcutSettings(Settings));
+    private static readonly Lazy<RecentsStore> s_recents = new(() => new RecentsStore(CreateStorage(RecentsStore.DefaultPath())));
+    private static readonly Lazy<ResumeStore> s_resume = new(() => new ResumeStore(CreateStorage(ResumeStore.DefaultPath())));
+    private static readonly Lazy<ClipShelf> s_clips = new(() => new ClipShelf(CreateStorage(ClipShelf.DefaultPath())));
+    private static readonly Lazy<WindowStateStore> s_windowState = new(() => new WindowStateStore(CreateStorage(WindowStateStore.DefaultPath())));
+    private static readonly Lazy<ClipExportService> s_clipExport = new(() => new ClipExportService(encoderCache: new FileEncoderCache(FileEncoderCache.DefaultPath())));
 
     private Window? _window;
 
@@ -55,29 +55,35 @@ public partial class App : Application
     private static ISettingsStorage CreateStorage(string defaultPath) =>
         VisualAuditSession.IsActive ? new InMemorySettingsStorage() : new FileSettingsStorage(defaultPath);
 
-    /// <summary>The single settings instance. Loaded on the thread pool at launch; it holds defaults until then.</summary>
-    public static SettingsStore Settings { get; } = new(CreateStorage(FileSettingsStorage.DefaultPath()));
+    /// <summary>The single settings instance. Loaded off the UI thread at launch; holds defaults until then.</summary>
+    public static SettingsStore Settings => s_settings.Value;
 
-    /// <summary>The configurable shortcut keys, kept in <see cref="Settings"/>.</summary>
-    public static ShortcutSettings Shortcuts { get; } = new(Settings);
+    /// <summary>The configurable shortcut keys, kept in <see cref="Settings"/>. Constructed on first access.</summary>
+    public static ShortcutSettings Shortcuts => s_shortcuts.Value;
 
-    /// <summary>Completes once saved settings are read; engine start waits on it so start-only options use the saved values.</summary>
-    public static Task SettingsLoaded { get; private set; } = Task.CompletedTask;
+    /// <summary>Completes once saved settings (and saved window bounds, when enabled) are read.</summary>
+    public static Task SettingsLoaded => s_startupLoad;
 
-    /// <summary>Recently opened files for the empty state. Loaded on the thread pool at launch; empty until then.</summary>
-    public static RecentsStore Recents { get; } = new(CreateStorage(RecentsStore.DefaultPath()));
+    /// <summary>Recently opened files for the empty state. Constructed and loaded off the startup critical path.</summary>
+    public static RecentsStore Recents => s_recents.Value;
 
-    /// <summary>Where each file was left, for Resume playback. Loaded on the thread pool at launch; empty until then.</summary>
-    public static ResumeStore Resume { get; } = new(CreateStorage(ResumeStore.DefaultPath()));
+    /// <summary>Where each file was left, for Resume playback. Constructed and loaded lazily on demand.</summary>
+    public static ResumeStore Resume => s_resume.Value;
 
-    /// <summary>Exported clips for the clip drawer. Loaded on the thread pool at launch; empty until then.</summary>
-    public static ClipShelf Clips { get; } = new(CreateStorage(ClipShelf.DefaultPath()));
+    /// <summary>Exported clips for the clip drawer. Constructed and loaded lazily when clip features are used.</summary>
+    public static ClipShelf Clips => s_clips.Value;
 
-    /// <summary>Where the main window was left, for Remember window size. Loaded on the thread pool at launch.</summary>
-    public static WindowStateStore WindowState { get; } = new(CreateStorage(WindowStateStore.DefaultPath()));
+    /// <summary>Where the main window was left, for Remember window size.</summary>
+    public static WindowStateStore WindowState => s_windowState.Value;
 
-    /// <summary>Lossless clip export through FFmpeg on the PATH, pre-warmed by the clip drawer once the page is idle.</summary>
-    public static ClipExportService ClipExport { get; } = new(encoderCache: new FileEncoderCache(FileEncoderCache.DefaultPath()));
+    /// <summary>Lossless clip export through FFmpeg, constructed lazily when the clip drawer first needs it.</summary>
+    public static ClipExportService ClipExport => s_clipExport.Value;
+
+    internal static bool IsShortcutsCreated => s_shortcuts.IsValueCreated;
+    internal static bool IsRecentsCreated => s_recents.IsValueCreated;
+    internal static bool IsResumeCreated => s_resume.IsValueCreated;
+    internal static bool IsClipsCreated => s_clips.IsValueCreated;
+    internal static bool IsMpvBinaryPresent => s_mpvBinaryPresent ??= Aether.Core.Interop.NativeLibraries.IsMpvBinaryPresent();
 
     /// <summary>
     /// Initializes the singleton application object.  This is the first line of authored code
@@ -86,21 +92,95 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
+        PerfLog.Mark("app_ctor_ms");
     }
 
-    /// <summary>Starts loading settings and saved window bounds on the thread pool before XAML initializes.</summary>
+    /// <summary>
+    /// Starts loading settings and (when RememberWindowSize is enabled) saved window bounds on one
+    /// background task before XAML initializes, without touching non-critical stores or Aether.PvP.Review.
+    /// </summary>
     internal static void PreloadStartupState()
     {
         if (Interlocked.Exchange(ref s_startupPreloaded, 1) == 0)
         {
-            SettingsLoaded = Task.Run(Settings.Load);
-            s_windowLoaded = Task.Run(WindowState.Load);
+            s_startupLoad = Task.Run(() =>
+            {
+                s_mpvBinaryPresent = Aether.Core.Interop.NativeLibraries.IsMpvBinaryPresent();
+                Settings.Load();
+                if (Settings.Current.RememberWindowSize)
+                {
+                    WindowState.Load();
+                }
+            });
         }
     }
 
-    /// <summary>Lazily merges <c>SettingsControls.xaml</c> before any control or deferred overlay that uses its styles is realized.</summary>
+    /// <summary>Starts loading recents (and resume progress bars if recents exist) off the UI thread once.</summary>
+    internal static void EnsureRecentsLoaded()
+    {
+        if (Interlocked.Exchange(ref s_recentsLoadStarted, 1) == 0)
+        {
+            _ = Task.Run(() =>
+            {
+                Recents.Load();
+                if (Recents.Items.Count > 0)
+                {
+                    EnsureResumeLoadedSync();
+                }
+            });
+        }
+    }
+
+    /// <summary>Loads saved resume positions once (tiny JSON file); safe to call on any thread.</summary>
+    internal static void EnsureResumeLoadedSync()
+    {
+        if (Interlocked.Exchange(ref s_resumeLoadStarted, 1) == 0)
+        {
+            Resume.Load();
+        }
+    }
+
+    /// <summary>Starts loading saved clip shelf entries on a background thread once.</summary>
+    internal static void EnsureClipsLoaded()
+    {
+        if (Interlocked.Exchange(ref s_clipsLoadStarted, 1) == 0)
+        {
+            _ = Task.Run(() => Clips.Load());
+        }
+    }
+
+    /// <summary>
+    /// Lazily inserts WinUI's <c>XamlControlsResources</c> at index 0 (below <c>DesignTokens.xaml</c> so Aether's
+    /// overrides retain precedence) before any Fluent control surface (playback bar, menus, progress indicators,
+    /// overlays, or Settings) realizes.
+    /// </summary>
+    internal static void EnsureXamlControlsLoaded()
+    {
+        if (s_xamlControlsLoaded)
+        {
+            return;
+        }
+        s_xamlControlsLoaded = true;
+        Current.Resources.MergedDictionaries.Insert(0, new Microsoft.UI.Xaml.Controls.XamlControlsResources());
+    }
+
+    /// <summary>Lazily merges <c>PlayerControls.xaml</c> before any playback, menu, rail, or overlay surface realizes.</summary>
+    internal static void EnsurePlayerStylesLoaded()
+    {
+        EnsureXamlControlsLoaded();
+        if (s_playerStylesLoaded)
+        {
+            return;
+        }
+        s_playerStylesLoaded = true;
+        Current.Resources.MergedDictionaries.Add(
+            new ResourceDictionary { Source = new Uri("ms-appx:///Theme/PlayerControls.xaml") });
+    }
+
+    /// <summary>Lazily merges <c>SettingsControls.xaml</c> before any Settings or control-heavy deferred overlay realizes.</summary>
     internal static void EnsureSettingsControlsLoaded()
     {
+        EnsurePlayerStylesLoaded();
         if (s_settingsControlsLoaded)
         {
             return;
@@ -138,7 +218,8 @@ public partial class App : Application
         var window = new MainWindow();
         PerfLog.Mark("window_created_ms");
         _window = window;
-        RestorePlacement(window, s_windowLoaded);
+        RestorePlacement(window);
+        PerfLog.Mark("placement_ms");
 
         string? launchPath = LaunchPath(args);
         lock (RedirectGate)
@@ -157,17 +238,15 @@ public partial class App : Application
             window.OpenWhenReady(path);
         }
         window.Activate();
-
-        // Defer non-critical state loads until after first activation so they don't compete for disk/thread-pool before first frame.
-        _ = Task.Run(Recents.Load);
-        _ = Task.Run(Resume.Load);
-        _ = Task.Run(Clips.Load);
     }
 
-    // Both files are a few bytes and normally read by now; if not, the default size beats a slow start.
-    private static void RestorePlacement(MainWindow window, Task windowLoaded)
+    // Fast-path: when preload already finished (normal case), restore immediately with zero waits or allocations.
+    // On slow disk, wait at most RestoreWait (25 ms) so cold start never stalls waiting for bounds.
+    private static void RestorePlacement(MainWindow window)
     {
-        if (Task.WaitAll([SettingsLoaded, windowLoaded], RestoreWait)
+        Task load = s_startupLoad;
+        bool ready = load.IsCompletedSuccessfully || load.Wait(RestoreWait);
+        if (ready
             && Settings.Current.RememberWindowSize
             && WindowState.Saved is { } saved)
         {
@@ -232,6 +311,24 @@ public partial class App : Application
     /// <summary>The media file the app was started with: a file activation (double-click) or a command-line argument.</summary>
     private static string? LaunchPath(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
+        // Fast path for unpackaged launches (ADR-0017): check direct args/command line before touching WinRT AppLifecycle.
+        string[] cmdArgs = Environment.GetCommandLineArgs();
+        string? direct = LaunchArguments.FirstMediaPath(LaunchArguments.Split(args.Arguments))
+            ?? LaunchArguments.FirstMediaPath(cmdArgs.Skip(1));
+        if (direct is not null)
+        {
+            return direct;
+        }
+        if (string.IsNullOrWhiteSpace(args.Arguments) && cmdArgs.Length <= 1)
+        {
+            return null;
+        }
+        return TryGetFileActivationPath();
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static string? TryGetFileActivationPath()
+    {
         try
         {
             if (Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().GetActivatedEventArgs() is
@@ -242,10 +339,8 @@ public partial class App : Application
         }
         catch (Exception)
         {
-            // Fall back to the command line below.
+            // Ignore when AppLifecycle activation info is unavailable.
         }
-        // Unpackaged launches can arrive with empty Arguments, so the process command line is the fallback.
-        return LaunchArguments.FirstMediaPath(LaunchArguments.Split(args.Arguments))
-            ?? LaunchArguments.FirstMediaPath(Environment.GetCommandLineArgs().Skip(1));
+        return null;
     }
 }

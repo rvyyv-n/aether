@@ -166,7 +166,7 @@ public sealed partial class MainPage
         SetSettingsShown(true);
         await DelayAndFlushAsync(450);
 
-        if (SettingsHost.Child is not SettingsView settingsView)
+        if (SettingsHost?.Child is not SettingsView settingsView)
         {
             return;
         }
@@ -246,13 +246,19 @@ public sealed partial class MainPage
         App.Clips.Add(new SavedClip(options.VideoPath!, 4_820_000, 5.4, now - TimeSpan.FromMinutes(4), "Nvenc"));
         App.Clips.Add(new SavedClip(@"C:\Videos\Missing_Audit_Clip_Sample.mp4", 2_140_000, 3.2, now - TimeSpan.FromMinutes(18)));
 
-        await WaitUntilAsync(() => VideoSurface.IsPlayerReady && _session is not null, 10000);
+        EnsureVideoSurface();
+        EnsureOsd();
+        if (_session is not null && VideoSurface is not null)
+        {
+            _session.AttachSurface(VideoSurface);
+        }
+        await WaitUntilAsync(() => VideoSurface is { IsPlayerReady: true } && _session is not null, 10000);
         Open(options.VideoPath!);
 
         bool videoReady = await WaitUntilAsync(
             () => HasVideo
                   && (_session?.ViewModel.VideoWidth ?? 0) > 0
-                  && (VideoSurface.RenderLoop?.FramesPresented ?? 0) >= 2,
+                  && (VideoSurface?.RenderLoop?.FramesPresented ?? 0) >= 2,
             12000);
 
         if (!videoReady)
@@ -319,7 +325,7 @@ public sealed partial class MainPage
             await WaitForPopupCountAsync(1, 3000);
             await DelayAndFlushAsync(450);
             reports.Add(await CaptureShotAsync(options, "14-player-tracks-flyout", ThemeModes.Dark, expectVideo: true));
-            TracksFlyout.Hide();
+            _tracksFlyout?.Hide();
             await DelayAndFlushAsync(250);
         }
 
@@ -331,7 +337,7 @@ public sealed partial class MainPage
             await WaitForPopupCountAsync(1, 2000);
             await DelayAndFlushAsync(450);
             reports.Add(await CaptureShotAsync(options, "15-player-video-flyout", ThemeModes.Dark, expectVideo: true));
-            VideoFlyout.Hide();
+            _videoFlyout?.Hide();
             await DelayAndFlushAsync(250);
         }
 
@@ -374,12 +380,12 @@ public sealed partial class MainPage
 
     private void DismissAuditOverlays()
     {
-        OpenMenu.Hide();
-        MoreMenu.Hide();
-        SpeedMenu.Hide();
-        TracksFlyout.Hide();
-        VideoFlyout.Hide();
-        ContextMenu.Hide();
+        OpenMenu?.Hide();
+        MoreMenu?.Hide();
+        SpeedMenu?.Hide();
+        _tracksFlyout?.Hide();
+        _videoFlyout?.Hide();
+        _contextMenu?.Hide();
         ClipDrawer?.Close();
         CloseRail();
         CloseSidePanel();
@@ -448,7 +454,7 @@ public sealed partial class MainPage
             byte[] canvas = BgraCompositor.CreateCanvas(width, height, bgR, bgG, bgB);
 
             bool videoCaptured = false;
-            if (expectVideo && VideoSurface.Opacity > 0 && VideoSurface.ActualWidth > 0 && VideoSurface.ActualHeight > 0)
+            if (expectVideo && VideoSurface is { Opacity: > 0, ActualWidth: > 0, ActualHeight: > 0 })
             {
                 using var cts = new CancellationTokenSource(2500);
                 CapturedVideoFrame? videoFrame = await VideoSurface.CaptureFrameAsync(cts.Token);
@@ -600,7 +606,7 @@ public sealed partial class MainPage
 
     private double MeasureSettingsRightOverflowDip()
     {
-        if (SettingsHost.Child is not FrameworkElement root || ActualWidth <= 0)
+        if (SettingsHost?.Child is not FrameworkElement root || ActualWidth <= 0)
         {
             return 0;
         }

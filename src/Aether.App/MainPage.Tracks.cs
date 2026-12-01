@@ -42,11 +42,28 @@ public sealed partial class MainPage
     private int? _trackBeforeMix;
     private DispatcherQueueTimer? _mixTimer;
     private TracksPanel? _tracksPanel;
+    private Flyout? _tracksFlyout;
 
-    private void InitializeTracks()
+    private Flyout EnsureTracksFlyout()
     {
-        // Light dismiss would otherwise swallow the first click on the pill, as for the volume flyout.
-        TracksFlyout.OverlayInputPassThroughElement = Osd;
+        if (_tracksFlyout is not null)
+        {
+            return _tracksFlyout;
+        }
+        App.EnsurePlayerStylesLoaded();
+        EnsureOsd();
+        var flyout = new Flyout
+        {
+            AreOpenCloseAnimationsEnabled = false,
+            SystemBackdrop = new NoBackdrop(),
+            Placement = FlyoutPlacementMode.Top,
+            FlyoutPresenterStyle = (Style)Application.Current.Resources["AetherBarFlyoutPresenterStyle"],
+            OverlayInputPassThroughElement = Osd,
+        };
+        flyout.Opened += OnTracksFlyoutOpened;
+        flyout.Closed += OnTracksFlyoutClosed;
+        _tracksFlyout = flyout;
+        return flyout;
     }
 
     private TracksPanel EnsureTracksPanel()
@@ -56,6 +73,7 @@ public sealed partial class MainPage
             return _tracksPanel;
         }
         App.EnsureSettingsControlsLoaded();
+        Flyout flyout = EnsureTracksFlyout();
         var panel = new TracksPanel();
         panel.TrackChosen += OnTrackChosen;
         panel.AddSubtitleRequested += OnAddSubtitleRequested;
@@ -66,7 +84,7 @@ public sealed partial class MainPage
         _mixTimer.IsRepeating = false;
         _mixTimer.Tick += (_, _) => SendMix();
         _tracksPanel = panel;
-        TracksFlyout.Content = panel;
+        flyout.Content = panel;
         return panel;
     }
 
@@ -133,7 +151,7 @@ public sealed partial class MainPage
         // Keep the panel strictly between the title bar and the expanded transport bar so WinUI never flips it sideways.
         panel.MaxPanelHeight = MaxBarFlyoutPanelHeight();
         ClipDrawer?.Close();
-        TracksFlyout.ShowAt(Osd, new FlyoutShowOptions { Placement = FlyoutPlacementMode.Top, ShowMode = FlyoutShowMode.Standard });
+        EnsureTracksFlyout().ShowAt(Osd, new FlyoutShowOptions { Placement = FlyoutPlacementMode.Top, ShowMode = FlyoutShowMode.Standard });
     }
 
     private void ApplyTracks(TrackSnapshot snapshot)
@@ -148,13 +166,13 @@ public sealed partial class MainPage
     private void OnTracksFlyoutOpened(object? sender, object e)
     {
         HoldForMenu(true);
-        SetPopupSurface(TracksFlyout, _tracksPanel);
+        SetPopupSurface(_tracksFlyout, _tracksPanel);
     }
 
     private void OnTracksFlyoutClosed(object? sender, object e)
     {
         HoldForMenu(false);
-        SetPopupSurface(TracksFlyout, null);
+        SetPopupSurface(_tracksFlyout, null);
         Focus(FocusState.Programmatic); // keep Space and the frame-step keys on the page
     }
 
@@ -261,7 +279,7 @@ public sealed partial class MainPage
             {
                 _trackPreference = TrackPreference.From(snapshot.Tracks);
             }
-            if (version == _tracksVersion && TracksFlyout.IsOpen)
+            if (version == _tracksVersion && _tracksFlyout?.IsOpen == true)
             {
                 ApplyTracks(snapshot);
             }
@@ -333,7 +351,7 @@ public sealed partial class MainPage
         {
             return;
         }
-        TracksFlyout.Hide(); // the picker takes focus, which would close it anyway
+        _tracksFlyout?.Hide(); // the picker takes focus, which would close it anyway
 
         var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.VideosLibrary };
         foreach (string extension in SubtitleExtensions)

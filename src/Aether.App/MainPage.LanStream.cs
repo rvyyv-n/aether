@@ -503,7 +503,13 @@ public sealed partial class MainPage
 
     private void ApplyLanStreamShortcutLabels()
     {
-        CtxStream.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.ToggleLanStream);
-        ToolTipService.SetToolTip(RailStream, Tip("Rail_Stream", ShortcutAction.ToggleLanStream));
+        if (_ctxStream is not null)
+        {
+            _ctxStream.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.ToggleLanStream);
+        }
+        if (RailStream is not null)
+        {
+            ToolTipService.SetToolTip(RailStream, Tip("Rail_Stream", ShortcutAction.ToggleLanStream));
+        }
     }
 }

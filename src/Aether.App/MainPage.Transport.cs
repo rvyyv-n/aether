@@ -2,6 +2,7 @@
 using Aether.Core.Playback.Input;
 using Aether.Core.Playback.Thumbnails;
 using Aether_App.Controls;
+using Aether_App.Playback;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -126,33 +127,38 @@ public sealed partial class MainPage
 
     private void ResetThumbnails(string path, OpenedLink? link)
     {
-        SeekBar.ClearPreview();
-        if (_thumbnails is null)
-        {
-            SeekBar.PreviewsEnabled = false;
-            return;
-        }
+        SeekBar?.ClearPreview();
+        _thumbnails ??= new SeekThumbnailService(DispatcherQueue, OnThumbnailReady);
 
         if (_isLive)
         {
             _thumbnails.ClearSource();
-            SeekBar.PreviewsEnabled = false;
+            if (SeekBar is not null)
+            {
+                SeekBar.PreviewsEnabled = false;
+            }
         }
         else if (link is not null)
         {
             _thumbnails.SetStreamSource(link.Storyboards);
-            SeekBar.PreviewsEnabled = StoryboardIndex.SelectBest(link.Storyboards) is not null;
+            if (SeekBar is not null)
+            {
+                SeekBar.PreviewsEnabled = StoryboardIndex.SelectBest(link.Storyboards) is not null;
+            }
         }
         else
         {
             _thumbnails.SetLocalSource(path);
-            SeekBar.PreviewsEnabled = !string.IsNullOrEmpty(path);
+            if (SeekBar is not null)
+            {
+                SeekBar.PreviewsEnabled = !string.IsNullOrEmpty(path);
+            }
         }
     }
 
     private void OnSeekPreviewRequested(double seconds, int bucket, double duration)
     {
-        if (_thumbnails is null || !HasVideo || _isLive)
+        if (_thumbnails is null || SeekBar is null || !HasVideo || _isLive)
         {
             return;
         }
@@ -165,7 +171,7 @@ public sealed partial class MainPage
 
     private void OnThumbnailReady(int generation, int bucket, ThumbnailFrame frame)
     {
-        if (_thumbnails is { } service && generation == service.CurrentGeneration && HasVideo && !_isLive)
+        if (_thumbnails is { } service && SeekBar is not null && generation == service.CurrentGeneration && HasVideo && !_isLive)
         {
             SeekBar.SetPreviewFrame(bucket, frame.Width, frame.Height, frame.BgraPixels);
         }
@@ -239,14 +245,30 @@ public sealed partial class MainPage
     private void ShowSpeed(double speed)
     {
         _speed = speed;
-        SpeedButton.Content = PlaybackSpeed.Format(speed);
-        ApplySpeedLook();
-        AutomationProperties.SetName(SpeedButton, $"{AppStrings.Get("Transport_Speed")} {PlaybackSpeed.Format(speed)}");
-        foreach (MenuFlyoutItemBase item in SpeedMenu.Items.Concat(CtxSpeed.Items))
+        if (SpeedButton is not null)
         {
-            if (item is ToggleMenuFlyoutItem { Tag: double option } toggle)
+            SpeedButton.Content = PlaybackSpeed.Format(speed);
+            ApplySpeedLook();
+            AutomationProperties.SetName(SpeedButton, $"{AppStrings.Get("Transport_Speed")} {PlaybackSpeed.Format(speed)}");
+        }
+        if (SpeedMenu is not null)
+        {
+            foreach (MenuFlyoutItemBase item in SpeedMenu.Items)
             {
-                toggle.IsChecked = PlaybackSpeed.IsCurrent(option, speed);
+                if (item is ToggleMenuFlyoutItem { Tag: double option } toggle)
+                {
+                    toggle.IsChecked = PlaybackSpeed.IsCurrent(option, speed);
+                }
+            }
+        }
+        if (_ctxSpeed is not null)
+        {
+            foreach (MenuFlyoutItemBase item in _ctxSpeed.Items)
+            {
+                if (item is ToggleMenuFlyoutItem { Tag: double option } toggle)
+                {
+                    toggle.IsChecked = PlaybackSpeed.IsCurrent(option, speed);
+                }
             }
         }
     }
@@ -282,6 +304,10 @@ public sealed partial class MainPage
     // Filled while its menu is open; filled and outlined, like Loop when on, while the speed is not 1x.
     private void ApplySpeedLook()
     {
+        if (SpeedButton is null)
+        {
+            return;
+        }
         bool changed = !PlaybackSpeed.IsCurrent(PlaybackSpeed.Normal, _speed);
         if (changed || _speedMenuOpen)
         {
@@ -439,8 +465,14 @@ public sealed partial class MainPage
     private void SyncLoop()
     {
         bool looping = _session?.ViewModel.IsLooping ?? false;
-        MoreLoopItem.IsChecked = looping;
-        ApplyToggleButtonLook(LoopButton, looping);
+        if (MoreLoopItem is not null)
+        {
+            MoreLoopItem.IsChecked = looping;
+        }
+        if (LoopButton is not null)
+        {
+            ApplyToggleButtonLook(LoopButton, looping);
+        }
     }
 
     private void OnAlwaysOnTopClick(object sender, RoutedEventArgs e)
@@ -454,9 +486,18 @@ public sealed partial class MainPage
     private void SyncAlwaysOnTop()
     {
         bool onTop = _host?.IsAlwaysOnTop ?? false;
-        MoreAlwaysOnTopItem.IsChecked = onTop;
-        CtxAlwaysOnTop.IsChecked = onTop;
-        ApplyToggleButtonLook(AlwaysOnTopButton, onTop);
+        if (MoreAlwaysOnTopItem is not null)
+        {
+            MoreAlwaysOnTopItem.IsChecked = onTop;
+        }
+        if (_ctxAlwaysOnTop is not null)
+        {
+            _ctxAlwaysOnTop.IsChecked = onTop;
+        }
+        if (AlwaysOnTopButton is not null)
+        {
+            ApplyToggleButtonLook(AlwaysOnTopButton, onTop);
+        }
     }
 
     private static void ApplyToggleButtonLook(Button button, bool active)
@@ -488,6 +529,7 @@ public sealed partial class MainPage
             return;
         }
         App.EnsureSettingsControlsLoaded();
+        EnsureOsd();
         FindName(nameof(ClipLayer));
         if (ClipLayer is null || _clipLayerWired)
         {
@@ -496,15 +538,21 @@ public sealed partial class MainPage
         _clipLayerWired = true;
         ClipDrawer.ExportFilterSource = ExportFilterChain;
         ClipDrawer.ClearRequested += (_, _) => SetClipRange(default);
-        ClipDrawer.CutStartChanged += SeekBar.SetCutStart;
+        if (SeekBar is not null)
+        {
+            ClipDrawer.CutStartChanged += SeekBar.SetCutStart;
+        }
         ClipDrawer.HoldChanged += OnClipDrawerHoldChanged;
         ClipDrawer.SurfaceShapeChanged += (_, _) => PostBackdropRegion();
         ClipLayer.SizeChanged += (_, _) => UpdateToastPlacement();
         double gap = _osdGap > 0 ? _osdGap : Motion.Token("AetherSizeOsdGap");
-        ClipLayer.MaxWidth = Osd.MaxWidth;
-        ClipLayer.Margin = new Thickness(ClipLayer.Margin.Left, ClipLayer.Margin.Top, ClipLayer.Margin.Right,
-            Osd.Margin.Bottom + Osd.Height + gap);
-        ClipLayer.Visibility = Osd.Visibility;
+        if (Osd is not null)
+        {
+            ClipLayer.MaxWidth = Osd.MaxWidth;
+            ClipLayer.Margin = new Thickness(ClipLayer.Margin.Left, ClipLayer.Margin.Top, ClipLayer.Margin.Right,
+                Osd.Margin.Bottom + Osd.Height + gap);
+            ClipLayer.Visibility = Osd.Visibility;
+        }
         _clipLayerShown = IsClipLayerVisible();
         ClipLayer.IsHitTestVisible = _clipLayerShown;
         _fader?.Fade(ClipLayer, _clipLayerShown);
@@ -534,7 +582,10 @@ public sealed partial class MainPage
     {
         _clipRange = range;
         _clipRangePath = _currentPath;
-        SeekBar.Range = range;
+        if (SeekBar is not null)
+        {
+            SeekBar.Range = range;
+        }
         if (!range.IsEmpty)
         {
             EnsureClipLayer();

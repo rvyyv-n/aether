@@ -24,7 +24,13 @@ public sealed partial class MainPage
     private bool _livePulsing;
     private bool _liveAtEdge;
 
-    private void InitializeLive() => LiveText.Text = AppStrings.Get("Transport_Live");
+    private void InitializeLive()
+    {
+        if (LiveText is not null)
+        {
+            LiveText.Text = AppStrings.Get("Transport_Live");
+        }
+    }
 
     private void EnsureLiveInitialized()
     {
@@ -32,6 +38,7 @@ public sealed partial class MainPage
         {
             return;
         }
+        EnsureOsd();
         _liveTimer = DispatcherQueue.CreateTimer();
         _liveTimer.Interval = TimeSpan.FromSeconds(1);
         _liveTimer.Tick += (_, _) => ReadLiveWindow();
@@ -46,12 +53,21 @@ public sealed partial class MainPage
     {
         _isLive = isLive;
         _liveWindow = null;
-        LiveBadge.Visibility = isLive ? Visibility.Visible : Visibility.Collapsed;
-        DurationText.Visibility = isLive ? Visibility.Collapsed : Visibility.Visible;
+        if (LiveBadge is not null)
+        {
+            LiveBadge.Visibility = isLive ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (DurationText is not null)
+        {
+            DurationText.Visibility = isLive ? Visibility.Collapsed : Visibility.Visible;
+        }
         if (isLive)
         {
-            SeekBar.PreviewsEnabled = false;
-            SeekBar.ClearPreview();
+            if (SeekBar is not null)
+            {
+                SeekBar.PreviewsEnabled = false;
+                SeekBar.ClearPreview();
+            }
             EnsureLiveInitialized();
             _liveTimer!.Start();
         }
@@ -93,6 +109,10 @@ public sealed partial class MainPage
         {
             return false;
         }
+        if (SeekBar is null)
+        {
+            return true;
+        }
         double position = TransportState.DisplayPosition(vm.State);
         if (_liveWindow is not { } window)
         {
@@ -125,15 +145,18 @@ public sealed partial class MainPage
     {
         _liveAtEdge = atEdge;
         RefreshLiveEdgeAppearance();
-        string label = AppStrings.Get(atEdge ? "Transport_LiveNow" : "Transport_GoLive");
-        ToolTipService.SetToolTip(LiveBadge, label);
-        AutomationProperties.SetName(LiveBadge, label);
+        if (LiveBadge is not null)
+        {
+            string label = AppStrings.Get(atEdge ? "Transport_LiveNow" : "Transport_GoLive");
+            ToolTipService.SetToolTip(LiveBadge, label);
+            AutomationProperties.SetName(LiveBadge, label);
+        }
         SetLivePulse(atEdge && Motion.AnimationsEnabled);
     }
 
     private void RefreshLiveEdgeAppearance()
     {
-        if (_isLive)
+        if (_isLive && LiveDot is not null)
         {
             LiveDot.Fill = ThemeTokens.Get<Brush>(LiveDot, _liveAtEdge ? "AetherLiveBrush" : "AetherTextTertiaryBrush");
         }

@@ -16,7 +16,7 @@ public sealed class SeekThumbnailService : IDisposable
 {
     private readonly record struct DecodedSheet(int Width, int Height, byte[] BgraPixels);
 
-    private static readonly HttpClient s_http = CreateHttpClient();
+    private static readonly Lazy<HttpClient> s_http = new(CreateHttpClient);
 
     private readonly DispatcherQueue _dispatcher;
     private readonly Action<int, int, ThumbnailFrame> _onFrameReady;
@@ -207,7 +207,7 @@ public sealed class SeekThumbnailService : IDisposable
                 }
             }
 
-            using HttpResponseMessage response = await s_http.SendAsync(request).ConfigureAwait(false);
+            using HttpResponseMessage response = await s_http.Value.SendAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return null;

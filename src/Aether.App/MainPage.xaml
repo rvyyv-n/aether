@@ -19,70 +19,6 @@
     PointerMoved="OnPagePointerMoved"
     mc:Ignorable="d">
 
-    <Page.Resources>
-        <local:NoBackdrop x:Key="NoPopupBackdrop" />
-        <!--
-            Tracks flyout (9.2): opened from Audio and Subtitles in the right-click menu, centred above the pill. The bar's
-            surface in the app's theme: the render thread blurs the video behind it (ADR-0013); the panel scrolls inside it
-            (MainPage.Tracks.cs).
-        -->
-        <Flyout
-            x:Name="TracksFlyout"
-            AreOpenCloseAnimationsEnabled="False"
-            SystemBackdrop="{StaticResource NoPopupBackdrop}"
-            Closed="OnTracksFlyoutClosed"
-            Opened="OnTracksFlyoutOpened"
-            Placement="Top">
-            <Flyout.FlyoutPresenterStyle>
-                <Style TargetType="FlyoutPresenter">
-                    <Setter Property="Background" Value="{ThemeResource AetherSurfaceBarBrush}" />
-                    <Setter Property="BorderBrush" Value="{ThemeResource AetherStrokeBarBrush}" />
-                    <Setter Property="BorderThickness" Value="1" />
-                    <Setter Property="CornerRadius" Value="{StaticResource AetherOverlayCornerRadius}" />
-                    <Setter Property="Padding" Value="0" />
-                    <Setter Property="MinWidth" Value="0" />
-                    <Setter Property="MinHeight" Value="0" />
-                    <Setter Property="MaxWidth" Value="600" />
-                    <Setter Property="MaxHeight" Value="2000" />
-                </Style>
-            </Flyout.FlyoutPresenterStyle>
-        </Flyout>
-
-        <!--  Video flyout (9.3): right-aligned to the pill, on the same surface as the tracks flyout (MainPage.Video.cs).  -->
-        <Flyout
-            x:Name="VideoFlyout"
-            AreOpenCloseAnimationsEnabled="False"
-            SystemBackdrop="{StaticResource NoPopupBackdrop}"
-            Closed="OnVideoFlyoutClosed"
-            Opened="OnVideoFlyoutOpened"
-            Placement="TopEdgeAlignedRight">
-            <Flyout.FlyoutPresenterStyle>
-                <Style TargetType="FlyoutPresenter">
-                    <Setter Property="Background" Value="{ThemeResource AetherSurfaceBarBrush}" />
-                    <Setter Property="BorderBrush" Value="{ThemeResource AetherStrokeBarBrush}" />
-                    <Setter Property="BorderThickness" Value="1" />
-                    <Setter Property="CornerRadius" Value="{StaticResource AetherOverlayCornerRadius}" />
-                    <Setter Property="Padding" Value="0" />
-                    <Setter Property="MinWidth" Value="0" />
-                    <Setter Property="MinHeight" Value="0" />
-                    <Setter Property="MaxWidth" Value="600" />
-                    <Setter Property="MaxHeight" Value="2000" />
-                </Style>
-            </Flyout.FlyoutPresenterStyle>
-        </Flyout>
-
-        <!--  Chapters quick-jump menu (22.3): opened from the bar, More menu, ContextMenu or shortcut (MainPage.Chapters.cs).  -->
-        <MenuFlyout
-            x:Name="ChaptersMenu"
-            AreOpenCloseAnimationsEnabled="False"
-            SystemBackdrop="{StaticResource NoPopupBackdrop}"
-            Closed="OnChaptersMenuClosed"
-            MenuFlyoutPresenterStyle="{StaticResource AetherMenuFlyoutPresenterStyle}"
-            Opened="OnChaptersMenuOpened"
-            Placement="Top"
-            ShouldConstrainToRootBounds="True" />
-    </Page.Resources>
-
     <!--  Escape is fixed. Every other shortcut is added from the shortcut settings (MainPage.Shortcuts.cs).  -->
     <Page.KeyboardAccelerators>
         <KeyboardAccelerator Key="Escape" Invoked="OnEscapeAccelerator" />
@@ -99,181 +35,17 @@
             Visibility="Collapsed" />
 
         <!--
-            Video. The surface is sized to the video's own aspect ratio, so the letterbox bars are
-            the window backdrop (windowed) or black (full screen, VideoHost background), never mpv's clear colour.
+            Video. The surface is deferred with x:Load="False" until playback begins so idle Home startup
+            never allocates a SwapChainPanel, D3D11 device, or ANGLE EGL context.
         -->
         <Grid
             x:Name="VideoHost"
             Background="Transparent"
             DoubleTapped="OnVideoDoubleTapped"
             SizeChanged="OnVideoHostSizeChanged">
-            <FlyoutBase.AttachedFlyout>
-                <!--
-                    Right-click menu (9.1): frosted like the transport menus and as wide as its longest label and shortcut
-                    (the menu row styles in DesignTokens.xaml); the Recent submenu is 288. Labels, shortcuts and which
-                    entries are enabled come from the code (MainPage.ContextMenu.cs).
-                -->
-                <MenuFlyout
-                    x:Name="ContextMenu"
-                    AreOpenCloseAnimationsEnabled="False"
-                    SystemBackdrop="{StaticResource NoPopupBackdrop}"
-                    Closed="OnContextMenuClosed"
-                    MenuFlyoutPresenterStyle="{StaticResource AetherMenuFlyoutPresenterStyle}"
-                    ShouldConstrainToRootBounds="True"
-                    Opened="OnContextMenuOpened"
-                    Placement="BottomEdgeAlignedLeft">
-                    <MenuFlyoutItem
-                        x:Name="CtxOpenFile"
-                        Click="OnOpenFileClick"
-                        Style="{StaticResource AetherMenuItemStyle}">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE838;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                    <MenuFlyoutItem
-                        x:Name="CtxOpenUrl"
-                        Click="OnOpenUrlClick"
-                        Style="{StaticResource AetherMenuItemStyle}">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE71B;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                    <MenuFlyoutSubItem
-                        x:Name="CtxRecent"
-                        Style="{StaticResource AetherMenuSubItemStyle}">
-                        <MenuFlyoutSubItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE81C;" />
-                        </MenuFlyoutSubItem.Icon>
-                    </MenuFlyoutSubItem>
-                    <MenuFlyoutSeparator />
-                    <MenuFlyoutItem
-                        x:Name="CtxAudio"
-                        Click="OnTracksMenuClick"
-                        Style="{StaticResource AetherMenuItemStyle}">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE767;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                    <MenuFlyoutItem
-                        x:Name="CtxSubtitles"
-                        Click="OnTracksMenuClick"
-                        Style="{StaticResource AetherMenuItemStyle}">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE7F0;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                    <MenuFlyoutSubItem
-                        x:Name="CtxSpeed"
-                        Style="{StaticResource AetherMenuSubItemStyle}">
-                        <MenuFlyoutSubItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xEC4A;" />
-                        </MenuFlyoutSubItem.Icon>
-                    </MenuFlyoutSubItem>
-                    <MenuFlyoutItem
-                        x:Name="CtxVideo"
-                        Click="OnVideoMenuClick"
-                        Style="{StaticResource AetherMenuItemStyle}">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE714;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                    <MenuFlyoutItem
-                        x:Name="CtxChapters"
-                        Click="OnChaptersMenuClick"
-                        Style="{StaticResource AetherMenuItemStyle}">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE8FD;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                    <MenuFlyoutItem
-                        x:Name="CtxQueue"
-                        Click="OnQueueMenuClick"
-                        Style="{StaticResource AetherMenuItemStyle}">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE8FD;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                    <MenuFlyoutItem
-                        x:Name="CtxTranscript"
-                        Click="OnTranscriptMenuClick"
-                        Style="{StaticResource AetherMenuItemStyle}">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE8A5;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                    <MenuFlyoutSeparator />
-                    <MenuFlyoutItem
-                        x:Name="CtxCopyFrame"
-                        Click="OnCopyFrameMenuClick"
-                        Style="{StaticResource AetherMenuItemStyle}">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE8C8;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                    <MenuFlyoutItem
-                        x:Name="CtxSaveFrame"
-                        Click="OnSaveFrameMenuClick"
-                        Style="{StaticResource AetherMenuItemStyle}">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE74E;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                    <MenuFlyoutSeparator />
-                    <MenuFlyoutItem
-                        x:Name="CtxPictureInPicture"
-                        Click="OnPictureInPictureMenuClick"
-                        KeyboardAcceleratorTextOverride="P"
-                        Style="{StaticResource AetherMenuItemStyle}">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xEE49;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                    <ToggleMenuFlyoutItem
-                        x:Name="CtxAlwaysOnTop"
-                        Click="OnAlwaysOnTopClick"
-                        Style="{StaticResource AetherToggleMenuItemStyle}">
-                        <ToggleMenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE840;" />
-                        </ToggleMenuFlyoutItem.Icon>
-                    </ToggleMenuFlyoutItem>
-                    <MenuFlyoutSeparator />
-                    <MenuFlyoutItem
-                        x:Name="CtxDiagnostics"
-                        Click="OnDiagnosticsMenuClick"
-                        Style="{StaticResource AetherMenuItemStyle}">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE9D9;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                    <MenuFlyoutItem
-                        x:Name="CtxSettings"
-                        Click="OnSettingsMenuClick"
-                        Style="{StaticResource AetherMenuItemStyle}">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE713;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                    <MenuFlyoutSeparator />
-                    <MenuFlyoutItem
-                        x:Name="CtxClips"
-                        Click="OnClipsMenuClick"
-                        Style="{StaticResource AetherMenuItemStyle}">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE8F1;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                    <MenuFlyoutItem
-                        x:Name="CtxStream"
-                        Click="OnStreamMenuClick"
-                        Style="{StaticResource AetherMenuItemStyle}">
-                        <MenuFlyoutItem.Icon>
-                            <FontIcon FontSize="{StaticResource AetherSizeIcon}" Glyph="&#xE774;" />
-                        </MenuFlyoutItem.Icon>
-                    </MenuFlyoutItem>
-                </MenuFlyout>
-            </FlyoutBase.AttachedFlyout>
             <controls:MpvVideoSurface
                 x:Name="VideoSurface"
+                x:Load="False"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
                 Opacity="0" />
@@ -282,6 +54,7 @@
         <!--  Dims the video while a file is dragged over it.  -->
         <Rectangle
             x:Name="DropScrim"
+            x:Load="False"
             Fill="#99000000"
             IsHitTestVisible="False"
             Visibility="Collapsed" />
@@ -326,6 +99,7 @@
                     <!--  Getting a stream (2.6): WinUI draws the ring's own stroke.  -->
                     <ProgressRing
                         x:Name="StreamProgress"
+                        x:Load="False"
                         Width="{StaticResource AetherSizeProgressRing}"
                         Height="{StaticResource AetherSizeProgressRing}"
                         IsActive="False"
@@ -354,7 +128,7 @@
                     Margin="0,4,0,0"
                     HorizontalAlignment="Center"
                     Style="{StaticResource AetherSecondaryTextStyle}"
-                    Text="Drop a file or press Ctrl+O"
+                    Text="Drop a file, paste a link or press Ctrl+O"
                     TextAlignment="Center"
                     TextWrapping="Wrap" />
 
@@ -445,6 +219,7 @@
                 </StackPanel>
                 <Button
                     x:Name="StreamCancelButton"
+                    x:Load="False"
                     MinWidth="140"
                     Height="36"
                     Margin="0,24,0,0"
@@ -462,6 +237,7 @@
                 -->
                 <StackPanel
                     x:Name="RecentsPanel"
+                    x:Load="False"
                     MaxWidth="{StaticResource AetherSizeRecentsGridWidth}"
                     HorizontalAlignment="Stretch"
                     Margin="0,24,0,0"
@@ -620,7 +396,8 @@
                         <TextBlock
                             x:Name="StatusLabel"
                             Foreground="{ThemeResource AetherTextPrimaryBrush}"
-                            Style="{StaticResource AetherCaptionTextStyle}" />
+                            Style="{StaticResource AetherCaptionTextStyle}"
+                            Text="Ready" />
                         <TextBlock x:Name="StatusDetail" Style="{StaticResource AetherCaptionTextStyle}" />
                     </StackPanel>
                     <TextBlock
@@ -629,10 +406,12 @@
                         VerticalAlignment="Center"
                         Foreground="{ThemeResource AetherTextTertiaryBrush}"
                         Style="{StaticResource AetherCaptionTextStyle}"
+                        Text="libmpv · D3D11"
                         Visibility="Collapsed" />
                     <!--  The negative margin cancels the strip's inset so the bar sits flush on the window bottom edge.  -->
                     <ProgressBar
                         x:Name="StartupProgress"
+                        x:Load="False"
                         Height="2"
                         MinHeight="2"
                         Margin="-16,0,-16,-8"
@@ -645,6 +424,7 @@
         <!--  Drag-over: the drop-target fill and a 1 px border, inset 8 from the edges and below the title bar.  -->
         <Rectangle
             x:Name="DropOutline"
+            x:Load="False"
             Margin="8,40,8,8"
             Fill="{ThemeResource AetherFillDropTargetBrush}"
             IsHitTestVisible="False"
@@ -660,6 +440,7 @@
         -->
         <Rectangle
             x:Name="TopScrim"
+            x:Load="False"
             Height="72"
             VerticalAlignment="Top"
             IsHitTestVisible="False"
@@ -721,6 +502,7 @@
         -->
         <Border
             x:Name="SettingsHost"
+            x:Load="False"
             Margin="0,32,0,0"
             Visibility="Collapsed" />
 
@@ -740,6 +522,7 @@
             </Grid.ColumnDefinitions>
             <Button
                 x:Name="SettingsBackButton"
+                x:Load="False"
                 Click="OnSettingsBackClick"
                 Content="&#xE72B;"
                 Style="{StaticResource AetherTitleBarButtonStyle}"
@@ -791,6 +574,7 @@
             <!--  Picture in picture only, in place of the gear: back to the full window, beside the system Close.  -->
             <Button
                 x:Name="PipBackButton"
+                x:Load="False"
                 Grid.Column="2"
                 Width="{StaticResource AetherSizePipBackButton}"
                 Click="OnPipBackClick"
@@ -842,6 +626,7 @@
         -->
         <Button
             x:Name="RailHandle"
+            x:Load="False"
             HorizontalAlignment="Left"
             VerticalAlignment="Top"
             Click="OnRailHandleClick"
@@ -856,6 +641,7 @@
             Visibility="Collapsed" />
         <Border
             x:Name="Rail"
+            x:Load="False"
             Width="{StaticResource AetherSizeSidebarWidth}"
             Height="208"
             Margin="16,40,0,0"
@@ -942,6 +728,7 @@
         -->
         <Border
             x:Name="Osd"
+            x:Load="False"
             Height="{StaticResource AetherSizeOsdHeight}"
             MaxWidth="{StaticResource AetherSizeOsdWidth}"
             Margin="16,0,16,24"
@@ -959,6 +746,9 @@
             PointerCaptureLost="OnOsdPointerExited"
             SizeChanged="OnOsdSizeChanged"
             Visibility="Collapsed">
+            <Border.Resources>
+                <local:NoBackdrop x:Key="NoPopupBackdrop" />
+            </Border.Resources>
             <Grid>
                 <!--
                     Row 2, on the bottom edge: 1fr / auto / 1fr, so the centre group is truly centred; 4 apart inside each group.

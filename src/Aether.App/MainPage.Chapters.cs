@@ -20,6 +20,28 @@ public sealed partial class MainPage
     private bool _chaptersPending;
     private bool _showChaptersAfterMenu;
     private FrameworkElement? _chaptersAnchor;
+    private MenuFlyout? _chaptersMenu;
+
+    private MenuFlyout EnsureChaptersMenu()
+    {
+        if (_chaptersMenu is not null)
+        {
+            return _chaptersMenu;
+        }
+        App.EnsurePlayerStylesLoaded();
+        var menu = new MenuFlyout
+        {
+            AreOpenCloseAnimationsEnabled = false,
+            SystemBackdrop = new NoBackdrop(),
+            MenuFlyoutPresenterStyle = (Style)Application.Current.Resources["AetherMenuFlyoutPresenterStyle"],
+            Placement = FlyoutPlacementMode.Top,
+            ShouldConstrainToRootBounds = true,
+        };
+        menu.Opened += OnChaptersMenuOpened;
+        menu.Closed += OnChaptersMenuClosed;
+        _chaptersMenu = menu;
+        return menu;
+    }
 
     /// <summary>Forgets the last file's chapters; the new ones load once the file plays.</summary>
     private void ResetChapters(IReadOnlyList<StreamChapter>? linkChapters)
@@ -68,12 +90,19 @@ public sealed partial class MainPage
     private void ShowChapters(ChapterList chapters)
     {
         _chapters = chapters;
-        SeekBar.Chapters = chapters;
+        if (SeekBar is not null)
+        {
+            SeekBar.Chapters = chapters;
+        }
         UpdateChapterButtons();
     }
 
     private void UpdateChapterButtons()
     {
+        if (Osd is null)
+        {
+            return;
+        }
         bool enabled = _chapters.Count > 0 && HasVideo;
         PrevChapterButton.IsEnabled = enabled;
         ChaptersButton.IsEnabled = enabled;
@@ -110,13 +139,15 @@ public sealed partial class MainPage
             return;
         }
 
+        EnsureOsd();
+        MenuFlyout chaptersMenu = EnsureChaptersMenu();
         double position = _session.ViewModel.Position;
         double duration = _session.ViewModel.Duration;
         int activeIndex = _chapters.IndexAt(position);
         string untitled = AppStrings.Get("Chapters_Untitled");
         var itemStyle = (Style)Application.Current.Resources["AetherToggleMenuItemStyle"];
 
-        ChaptersMenu.Items.Clear();
+        chaptersMenu.Items.Clear();
         for (int i = 0; i < _chapters.Count; i++)
         {
             Chapter chapter = _chapters[i];
@@ -129,13 +160,13 @@ public sealed partial class MainPage
                 Style = itemStyle,
             };
             item.Click += OnChapterMenuItemClick;
-            ChaptersMenu.Items.Add(item);
+            chaptersMenu.Items.Add(item);
         }
 
         FrameworkElement target = anchor is { Visibility: Visibility.Visible }
             ? anchor
             : (ChaptersButton.Visibility == Visibility.Visible ? ChaptersButton : MoreButton);
-        ShowBarFlyout(ChaptersMenu, target, FlyoutPlacementMode.Top);
+        ShowBarFlyout(chaptersMenu, target, FlyoutPlacementMode.Top);
     }
 
     private void OnChapterMenuItemClick(object sender, RoutedEventArgs e)

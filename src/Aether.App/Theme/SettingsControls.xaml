@@ -8,6 +8,36 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:settings="using:Aether_App.Settings">
 
+    <!--  Settings-only sizes and typography (moved out of DesignTokens.xaml in Pass 23.2)  -->
+    <x:Double x:Key="AetherSettingsTitleFontSize">26</x:Double>
+    <x:Double x:Key="AetherSettingsTitleLineHeight">34</x:Double>
+    <x:Double x:Key="AetherCodeFontSize">13</x:Double>
+    <x:Double x:Key="AetherSizeSettingsNav">220</x:Double>
+    <x:Double x:Key="AetherSizeNavItem">36</x:Double>
+    <x:Double x:Key="AetherSizeSettingsRow">60</x:Double>
+    <x:Double x:Key="AetherSizeSettingsSubRow">48</x:Double>
+    <x:Double x:Key="AetherSizeSettingsContentMax">960</x:Double>
+    <x:Double x:Key="AetherSizeSettingsCompactBreakpoint">640</x:Double>
+    <x:Double x:Key="AetherSizeToggleWidth">40</x:Double>
+    <x:Double x:Key="AetherSizeSegmentedItem">28</x:Double>
+    <x:Double x:Key="AetherSizeComboHeight">32</x:Double>
+    <x:Double x:Key="AetherSizeKeycap">24</x:Double>
+
+    <Style x:Key="AetherSettingsTitleTextStyle" BasedOn="{StaticResource AetherSubtitleTextStyle}" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="{StaticResource AetherSettingsTitleFontSize}" />
+        <Setter Property="LineHeight" Value="{StaticResource AetherSettingsTitleLineHeight}" />
+    </Style>
+
+    <!--  The one named monospace exception: Settings › Advanced › Custom mpv options  -->
+    <Style x:Key="AetherCustomOptionsTextBoxStyle" TargetType="TextBox" BasedOn="{StaticResource DefaultTextBoxStyle}">
+        <Setter Property="FontFamily" Value="{StaticResource AetherMonoFont}" />
+        <Setter Property="FontSize" Value="{StaticResource AetherCodeFontSize}" />
+        <Setter Property="AcceptsReturn" Value="True" />
+        <Setter Property="TextWrapping" Value="NoWrap" />
+        <Setter Property="IsSpellCheckEnabled" Value="False" />
+        <Setter Property="Background" Value="{ThemeResource AetherFillInputBrush}" />
+    </Style>
+
     <Style x:Key="AetherSettingsHeaderButtonStyle" TargetType="ToggleButton">
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="UseSystemFocusVisuals" Value="True" />

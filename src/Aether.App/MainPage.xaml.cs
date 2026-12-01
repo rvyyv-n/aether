@@ -2,6 +2,7 @@ using Aether.Core.Playback.Streams;
 using Aether.Core.Playback.Thumbnails;
 ﻿using System.ComponentModel;
 using Aether.Core.Interop;
+using Aether.Core.Interop.DirectX;
 using Aether.Core.Interop.Mpv;
 using Aether.Core.Interop.Rendering;
 using Aether.Core.Playback;
@@ -86,7 +87,8 @@ public sealed partial class MainPage : Page
 
     // Links cannot play until streaming lands, so Play in the dialog reports that instead (4.D5).
     private readonly OpenUrlFlow _openUrl = new(TimeProvider.System, streamingAvailable: true);
-    private readonly IYtDlpStreamResolver _streamResolver = new YtDlpStreamResolver();
+    private IYtDlpStreamResolver? _streamResolver;
+    private IYtDlpStreamResolver StreamResolver => _streamResolver ??= new YtDlpStreamResolver();
     private CancellationTokenSource? _streamResolutionCts;
     private StreamFailureState? _streamFailure;
     private string? _failedStreamLink;
@@ -94,6 +96,8 @@ public sealed partial class MainPage : Page
     private string? _streamTitle;
 
     private sealed record StreamFailureState(StreamFailureReason Reason, string Title, string Subtitle, string Link);
+    private sealed record PendingOpenRequest(string Path, PlaybackCarryOver? Carry, OpenedLink? Link, bool FromQueue);
+    private PendingOpenRequest? _pendingOpenRequest;
     private DispatcherQueueTimer? _openUrlTimer;
     private DispatcherQueueTimer? _copiedTimer;
     private int _recentsVersion; // bumped to drop a missing-file check that a newer one replaced
@@ -103,6 +107,18 @@ public sealed partial class MainPage : Page
     private bool _diagnosticsShown;
     private string? _lastPositionText;
     private string? _lastDurationText;
+    private bool _afterFirstFrameStarted;
+    private bool _staticStringsApplied;
+    private bool _engineStartRequested;
+    private bool _videoSurfaceWired;
+    private bool _osdWired;
+    private bool _recentsPanelWired;
+    private bool _settingsUiWired;
+    private bool _pipBackWired;
+    private bool _streamProgressWired;
+    private bool _clipsSubscribed;
+    private bool _recentsSubscribed;
+    private bool _shortcutsSubscribed;
     private bool _openUrlOverlayWired;
     private bool _toastLayerWired;
     private bool _nativeLook;
@@ -117,6 +133,10 @@ public sealed partial class MainPage : Page
         InitializeComponent();
         ActualThemeChanged += (_, _) =>
         {
+            if (!_isLoaded)
+            {
+                return;
+            }
             Render();
             if (IsOpenUrlShown)
             {
@@ -125,27 +145,12 @@ public sealed partial class MainPage : Page
         };
         TitleBar.ActualThemeChanged += (_, _) => ApplyTitleBarButtonBrushes();
         IsTabStop = true; // receives the frame-step and playback keys
-        ApplyStaticStrings();
-        // Light dismiss would otherwise swallow the first click on the pill, e.g. Mute under the flyout.
-        VolumeFlyout.OverlayInputPassThroughElement = Osd;
-        VolumeFlyoutContent.AddHandler(PointerPressedEvent, new PointerEventHandler(OnVolumeFlyoutPressed), true);
-        VolumeFlyoutContent.AddHandler(PointerReleasedEvent, new PointerEventHandler(OnVolumeFlyoutReleased), true);
-        VolumeFlyoutContent.AddHandler(PointerCaptureLostEvent, new PointerEventHandler(OnVolumeFlyoutReleased), true);
         _chrome.SetHold(ChromeHolds.NotPlaying, true);
         AddHandler(KeyDownEvent, new KeyEventHandler(OnAnyKeyDown), handledEventsToo: true);
-        InitializeBackdrop();
-        InitializeTransport();
-        InitializeBar();
         InitializeRail();
         InitializeTour();
-        InitializeContextMenu();
-        InitializeTracks();
-        InitializeVideo();
-        InitializeLanStream();
         InitializeQueue();
         InitializeSponsorBlock();
-        InitializeLive();
-        BuildShortcuts();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
         LayoutUpdated += (_, _) => PostBackdropRegion();
@@ -153,12 +158,6 @@ public sealed partial class MainPage : Page
         {
             PlaceRail();
             UpdateToastPlacement();
-        };
-        VideoSurface.CompositionScaleChanged += (_, _) => PostBackdropRegion();
-        VideoSurface.PlayerReady += (_, _) =>
-        {
-            PerfLog.Mark("engine_ready_ms");
-            OpenPending();
         };
     }
 
@@ -170,48 +169,39 @@ public sealed partial class MainPage : Page
             return;
         }
         PlayerViewModel? model = _session?.ViewModel;
-        MpvRenderLoop? loop = VideoSurface.RenderLoop;
+        MpvRenderLoop? loop = VideoSurface?.RenderLoop;
         double displayFps = model is { DisplayFps: > 0 } ? model.DisplayFps : App.DisplaySync?.CurrentHertz ?? 0;
+        GpuFrameTimeSnapshot gpuStats = loop?.GetGpuFrameTimeSnapshot() ?? GpuFrameTimeSnapshot.Empty;
         PerfLog.WriteSessionTotals(
             model?.DroppedFrames ?? 0,
             model?.DecoderDroppedFrames ?? 0,
             loop?.FramesPresented ?? 0,
             displayFps,
-            loop?.AverageGpuFrameTimeMilliseconds ?? -1,
-            loop?.MaxGpuFrameTimeMilliseconds ?? -1,
-            loop?.GpuTimingSamples ?? 0,
+            gpuStats,
             loop?.AverageBlurPassMilliseconds ?? -1,
             loop?.BlurPassFrames ?? 0);
     }
 
-    /// <summary>Labels that never change, from the strings file (the XAML text is only a design-time stand-in).</summary>
+    /// <summary>Labels that never change, from the strings file (the XAML text matches en-us for instant frame-1 paint).</summary>
     private void ApplyStaticStrings()
     {
+        if (_staticStringsApplied)
+        {
+            return;
+        }
+        _staticStringsApplied = true;
         TitleAppName.Text = AppStrings.Get("App_Name");
         ToolTipService.SetToolTip(SettingsButton, AppStrings.Get("TitleBar_SettingsTooltip"));
         AutomationProperties.SetName(SettingsButton, AppStrings.Get("Settings_Title"));
-        ToolTipService.SetToolTip(SettingsBackButton, AppStrings.Get("Settings_Back"));
-        AutomationProperties.SetName(SettingsBackButton, AppStrings.Get("Settings_Back"));
         OpenFileLabel.Text = AppStrings.Get("EmptyState_OpenFile");
         OpenUrlLabel.Text = AppStrings.Get("EmptyState_OpenUrl");
-        StreamCancelButton.Content = AppStrings.Get("Stream_Cancel");
-        RecentsHeader.Text = AppStrings.Get("EmptyState_Recent");
-        ClearRecentsButton.Content = AppStrings.Get("EmptyState_ClearList");
         StatusEngineInfo.Text = AppStrings.Get("EmptyState_EngineRenderer");
-        AutomationProperties.SetName(OpenButton, AppStrings.Get("Menu_OpenFile"));
-        AutomationProperties.SetName(VolumeButton, AppStrings.Get("Transport_Volume"));
-        AutomationProperties.SetName(VolumeSlider, AppStrings.Get("Transport_Volume"));
-        ApplyTransportStrings();
         ApplyCaptionStrings();
-        ApplyShortcutLabels();
-        string backToFull = AppStrings.Get("Pip_BackToFullWindow");
-        ToolTipService.SetToolTip(PipBackButton, backToFull);
-        AutomationProperties.SetName(PipBackButton, backToFull);
     }
 
     private void SetPositionText(string text)
     {
-        if (!string.Equals(_lastPositionText, text, StringComparison.Ordinal))
+        if (PositionText is not null && !string.Equals(_lastPositionText, text, StringComparison.Ordinal))
         {
             _lastPositionText = text;
             PositionText.Text = text;
@@ -220,10 +210,167 @@ public sealed partial class MainPage : Page
 
     private void SetDurationText(string text)
     {
-        if (!string.Equals(_lastDurationText, text, StringComparison.Ordinal))
+        if (DurationText is not null && !string.Equals(_lastDurationText, text, StringComparison.Ordinal))
         {
             _lastDurationText = text;
             DurationText.Text = text;
+        }
+    }
+
+    private void EnsureVideoSurface()
+    {
+        if (VideoSurface is not null && _videoSurfaceWired)
+        {
+            return;
+        }
+        FindName(nameof(VideoSurface));
+        if (VideoSurface is null || _videoSurfaceWired)
+        {
+            return;
+        }
+        _videoSurfaceWired = true;
+        InitializeBackdrop();
+        VideoSurface.SizeChanged += (_, _) => UpdateSubtitleLift();
+        VideoSurface.CompositionScaleChanged += (_, _) => PostBackdropRegion();
+        VideoSurface.PlayerReady += (_, _) =>
+        {
+            PerfLog.Mark("engine_ready_ms", flushImmediately: true);
+            OpenPending();
+        };
+        if (_session is not null)
+        {
+            _session.AttachSurface(VideoSurface);
+        }
+        FitVideo();
+    }
+
+    private void EnsureOsd()
+    {
+        if (Osd is not null && _osdWired)
+        {
+            return;
+        }
+        App.EnsurePlayerStylesLoaded();
+        FindName(nameof(Osd));
+        if (Osd is null || _osdWired)
+        {
+            return;
+        }
+        _osdWired = true;
+        // Light dismiss would otherwise swallow the first click on the pill, e.g. Mute under the flyout.
+        VolumeFlyout.OverlayInputPassThroughElement = Osd;
+        VolumeFlyoutContent.AddHandler(PointerPressedEvent, new PointerEventHandler(OnVolumeFlyoutPressed), true);
+        VolumeFlyoutContent.AddHandler(PointerReleasedEvent, new PointerEventHandler(OnVolumeFlyoutReleased), true);
+        VolumeFlyoutContent.AddHandler(PointerCaptureLostEvent, new PointerEventHandler(OnVolumeFlyoutReleased), true);
+        AutomationProperties.SetName(OpenButton, AppStrings.Get("Menu_OpenFile"));
+        AutomationProperties.SetName(VolumeButton, AppStrings.Get("Transport_Volume"));
+        AutomationProperties.SetName(VolumeSlider, AppStrings.Get("Transport_Volume"));
+        InitializeTransport();
+        InitializeBar();
+        InitializeLive();
+        ApplyTransportStrings();
+        ApplyBarLookMode(LookCornerRadii.For(_nativeLook ? LookModes.Native : LookModes.Aether));
+        ApplyShortcutLabels();
+        SyncVolume();
+        ShowSpeed(_speed);
+        SyncLoop();
+        SyncAlwaysOnTop();
+        ShowQuality(_quality);
+        UpdateChapterButtons();
+        _fader?.Fade(Osd, _chromeShown);
+        Osd.IsHitTestVisible = _chromeShown;
+    }
+
+    private void EnsureRecentsPanel()
+    {
+        if (RecentsPanel is not null && _recentsPanelWired)
+        {
+            return;
+        }
+        FindName(nameof(RecentsPanel));
+        if (RecentsPanel is null || _recentsPanelWired)
+        {
+            return;
+        }
+        _recentsPanelWired = true;
+        RecentsHeader.Text = AppStrings.Get("EmptyState_Recent");
+        ClearRecentsButton.Content = AppStrings.Get("EmptyState_ClearList");
+    }
+
+    private void EnsureSettingsUi()
+    {
+        if (SettingsHost is null)
+        {
+            FindName(nameof(SettingsHost));
+        }
+        if (SettingsBackButton is null)
+        {
+            FindName(nameof(SettingsBackButton));
+        }
+        if (SettingsBackButton is not null && !_settingsUiWired)
+        {
+            _settingsUiWired = true;
+            ToolTipService.SetToolTip(SettingsBackButton, AppStrings.Get("Settings_Back"));
+            AutomationProperties.SetName(SettingsBackButton, AppStrings.Get("Settings_Back"));
+            ApplyTitleBarButtonBrushes();
+        }
+    }
+
+    private void EnsurePipBackButton()
+    {
+        if (PipBackButton is not null && _pipBackWired)
+        {
+            return;
+        }
+        FindName(nameof(PipBackButton));
+        if (PipBackButton is not null && !_pipBackWired)
+        {
+            _pipBackWired = true;
+            string backToFull = AppStrings.Get("Pip_BackToFullWindow");
+            ToolTipService.SetToolTip(PipBackButton, backToFull);
+            AutomationProperties.SetName(PipBackButton, backToFull);
+        }
+    }
+
+    private void EnsureTopScrim()
+    {
+        if (TopScrim is null)
+        {
+            FindName(nameof(TopScrim));
+            if (TopScrim is not null)
+            {
+                _fader?.Fade(TopScrim, _chromeShown);
+            }
+        }
+    }
+
+    private void EnsureDropChrome()
+    {
+        if (DropScrim is null)
+        {
+            FindName(nameof(DropScrim));
+        }
+        if (DropOutline is null)
+        {
+            FindName(nameof(DropOutline));
+        }
+    }
+
+    private void EnsureStreamProgress()
+    {
+        if (StreamProgress is null)
+        {
+            App.EnsureXamlControlsLoaded();
+            FindName(nameof(StreamProgress));
+        }
+        if (StreamCancelButton is null)
+        {
+            FindName(nameof(StreamCancelButton));
+        }
+        if (StreamCancelButton is not null && !_streamProgressWired)
+        {
+            _streamProgressWired = true;
+            StreamCancelButton.Content = AppStrings.Get("Stream_Cancel");
         }
     }
 
@@ -231,6 +378,7 @@ public sealed partial class MainPage : Page
     {
         if (ToastLayer is null)
         {
+            App.EnsurePlayerStylesLoaded();
             FindName(nameof(ToastLayer));
         }
         if (ToastLayer is not null && !_toastLayerWired)
@@ -248,6 +396,7 @@ public sealed partial class MainPage : Page
     {
         if (DetailsPanel is null)
         {
+            App.EnsurePlayerStylesLoaded();
             FindName(nameof(DetailsPanel));
             if (DetailsPanel is not null)
             {
@@ -289,6 +438,7 @@ public sealed partial class MainPage : Page
         {
             return;
         }
+        App.EnsurePlayerStylesLoaded();
         FindName(nameof(OpenUrlOverlay));
         if (OpenUrlOverlay is not null && !_openUrlOverlayWired)
         {
@@ -305,6 +455,7 @@ public sealed partial class MainPage : Page
     {
         if (Diagnostics is null)
         {
+            App.EnsurePlayerStylesLoaded();
             FindName(nameof(Diagnostics));
         }
         return Diagnostics;
@@ -316,7 +467,7 @@ public sealed partial class MainPage : Page
         {
             return;
         }
-        double gpuMs = VideoSurface.RenderLoop?.GpuFrameTimeMilliseconds ?? -1;
+        double gpuMs = VideoSurface?.RenderLoop?.GpuFrameTimeMilliseconds ?? -1;
         double fallbackHz = state.DisplayFps > 0 ? 0 : App.DisplaySync?.CurrentHertz ?? 0;
         panel.Update(state, gpuMs, fallbackHz);
     }
@@ -419,7 +570,10 @@ public sealed partial class MainPage : Page
     {
         Brush glyph = ThemeTokens.Get<Brush>(TitleBar.ActualTheme, _windowActive ? "AetherCaptionGlyphBrush" : "AetherCaptionGlyphInactiveBrush");
         SettingsButton.Foreground = glyph;
-        SettingsBackButton.Foreground = glyph;
+        if (SettingsBackButton is not null)
+        {
+            SettingsBackButton.Foreground = glyph;
+        }
         CaptionMinimize.Foreground = glyph;
         CaptionMaximize.Foreground = glyph;
         CaptionClose.Foreground = glyph;
@@ -427,14 +581,10 @@ public sealed partial class MainPage : Page
 
     // ---- Lifecycle and engine startup (4.6) ----
 
-    private void OnLoaded(object sender, RoutedEventArgs e)
+    private bool IsEngineAvailable => _session is not null || _startup == StartupPhase.Ready;
+
+    private ChromeFader EnsureFader()
     {
-        _isLoaded = true;
-        if (!VisualAuditSession.IsActive)
-        {
-            YtDlpManager.StartScheduledUpdates();
-            UpdateService.StartScheduledChecks();
-        }
         if (_fader is null)
         {
             var resources = Application.Current.Resources;
@@ -442,20 +592,15 @@ public sealed partial class MainPage : Page
                 ElementCompositionPreview.GetElementVisual(this).Compositor,
                 TimeSpan.FromMilliseconds((double)resources["AetherMotionChromeShowMilliseconds"]),
                 TimeSpan.FromMilliseconds((double)resources["AetherMotionChromeHideMilliseconds"]));
-            _chromeTimer = DispatcherQueue.CreateTimer();
-            _chromeTimer.IsRepeating = false;
-            _chromeTimer.Tick += OnChromeTimerTick;
-            _volumeHoverTimer = DispatcherQueue.CreateTimer();
-            _volumeHoverTimer.IsRepeating = false;
-            _volumeHoverTimer.Tick += OnVolumeHoverTimerTick;
-            _openUrlTimer = DispatcherQueue.CreateTimer();
-            _openUrlTimer.IsRepeating = false;
-            _openUrlTimer.Tick += OnOpenUrlTimerTick;
-            _copiedTimer = DispatcherQueue.CreateTimer();
-            _copiedTimer.Interval = TimeSpan.FromSeconds(2);
-            _copiedTimer.IsRepeating = false;
-            _copiedTimer.Tick += OnCopiedTimerTick;
-            _toasts = new ToastService(EnsureToastLayer, _fader, DispatcherQueue, () => Focus(FocusState.Programmatic));
+        }
+        return _fader;
+    }
+
+    private ToastService EnsureToasts()
+    {
+        if (_toasts is null)
+        {
+            _toasts = new ToastService(EnsureToastLayer, EnsureFader(), DispatcherQueue, () => Focus(FocusState.Programmatic));
             _toasts.VisibilityChanged += (visible, durationMs) =>
             {
                 if (visible)
@@ -474,22 +619,103 @@ public sealed partial class MainPage : Page
                     HideSurface(BackdropSlot.Toast);
                 }
             };
-            _thumbnails = new SeekThumbnailService(DispatcherQueue, OnThumbnailReady);
         }
+        return _toasts;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        _isLoaded = true;
         AppToasts.Requested += OnToastRequested;
-        App.Clips.Changed += OnClipsShelfChanged;
-        if (_session is null)
+        if (_pendingOpen is not null || VisualAuditSession.IsActive)
         {
-            StartEngine();
+            EnsureFader();
+            EnsureVideoSurface();
+            if (_pendingOpen is not null)
+            {
+                EnsureOsd();
+            }
+            StartEngineIfNeeded();
         }
-        App.Recents.Changed += OnRecentsChanged;
-        App.Resume.Changed += OnResumeChanged;
-        App.Shortcuts.Changed += OnShortcutsChanged;
-        BuildShortcuts(); // settings may have finished loading since the constructor
-        ApplyShortcutLabels();
-        RefreshRecents();
+        else
+        {
+            // Keep libmpv-2.dll unmapped on idle Home startup; verify binary presence without LoadLibrary so
+            // MissingBinary still surfaces immediately and playback initializes libmpv on first open.
+            _startup = App.IsMpvBinaryPresent ? StartupPhase.Ready : StartupPhase.MissingBinary;
+        }
         Render();
         Focus(FocusState.Programmatic);
+    }
+
+    /// <summary>
+    /// Runs immediately after the first frame is painted so shortcut registration, recents I/O, update schedulers,
+    /// and compositor animations never delay first-frame display on Home startup.
+    /// </summary>
+    internal void OnAfterFirstFrame()
+    {
+        if (!_isLoaded || _afterFirstFrameStarted)
+        {
+            return;
+        }
+        _afterFirstFrameStarted = true;
+        ApplyStaticStrings();
+        EnsureFader();
+        EnsureToasts();
+        EnsureRailHandle();
+
+        if (!VisualAuditSession.IsActive)
+        {
+            YtDlpManager.StartScheduledUpdates();
+            UpdateService.StartScheduledChecks();
+        }
+
+        if (!_shortcutsSubscribed)
+        {
+            _shortcutsSubscribed = true;
+            App.Shortcuts.Changed += OnShortcutsChanged;
+            BuildShortcuts();
+            ApplyShortcutLabels();
+        }
+
+        if (!_recentsSubscribed)
+        {
+            _recentsSubscribed = true;
+            App.Recents.Changed += OnRecentsChanged;
+            App.Resume.Changed += OnResumeChanged;
+            App.EnsureRecentsLoaded();
+            if (App.Recents.Items.Count > 0)
+            {
+                RefreshRecents();
+            }
+        }
+
+        if (_pendingOpen is not null || _pendingOpenRequest is not null || VisualAuditSession.IsActive)
+        {
+            StartEngineIfNeeded();
+        }
+        else if (_startup == StartupPhase.Ready)
+        {
+            Render();
+            QueueLaunchTour();
+        }
+    }
+
+    private void StartEngineIfNeeded()
+    {
+        if (_session is null && !_engineStartRequested)
+        {
+            _engineStartRequested = true;
+            StartEngine();
+        }
+    }
+
+    private void EnsureClipsSubscribed()
+    {
+        if (!_clipsSubscribed)
+        {
+            _clipsSubscribed = true;
+            App.Clips.Changed += OnClipsShelfChanged;
+        }
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
@@ -511,10 +737,25 @@ public sealed partial class MainPage : Page
         {
             CopyDetailsLabel.Text = AppStrings.Get("Shell_EngineFailedCopyDetails");
         }
-        App.Clips.Changed -= OnClipsShelfChanged;
-        App.Recents.Changed -= OnRecentsChanged;
-        App.Resume.Changed -= OnResumeChanged;
-        App.Shortcuts.Changed -= OnShortcutsChanged;
+        if (_clipsSubscribed && App.IsClipsCreated)
+        {
+            App.Clips.Changed -= OnClipsShelfChanged;
+        }
+        if (_recentsSubscribed)
+        {
+            if (App.IsRecentsCreated)
+            {
+                App.Recents.Changed -= OnRecentsChanged;
+            }
+            if (App.IsResumeCreated)
+            {
+                App.Resume.Changed -= OnResumeChanged;
+            }
+        }
+        if (_shortcutsSubscribed && App.IsShortcutsCreated)
+        {
+            App.Shortcuts.Changed -= OnShortcutsChanged;
+        }
         AppToasts.Requested -= OnToastRequested;
         SaveResumePosition(background: false);
         _recentsThumbCts?.Cancel();
@@ -547,6 +788,7 @@ public sealed partial class MainPage : Page
     /// <param name="settings">The settings to start with, or null to wait for the saved ones (first start).</param>
     private async void StartEngine(AetherSettings? settings = null)
     {
+        _engineStartRequested = true;
         int version = ++_startupVersion;
         _startup = StartupPhase.Starting;
         _startupError = null;
@@ -616,13 +858,30 @@ public sealed partial class MainPage : Page
     public void OpenWhenReady(string path)
     {
         _pendingOpen = path;
+        if (_isLoaded)
+        {
+            EnsureVideoSurface();
+            EnsureOsd();
+            StartEngineIfNeeded();
+        }
         OpenPending();
     }
 
     private void OpenPending()
     {
-        if (_pendingOpen is { } pending && _session is not null && VideoSurface.IsPlayerReady)
+        if (_pendingOpenRequest is { } request && _session is not null && VideoSurface is { IsPlayerReady: true })
         {
+            _pendingOpenRequest = null;
+            Open(request.Path, request.Carry, request.Link, request.FromQueue);
+            return;
+        }
+        if (_pendingOpen is { } pending && _session is not null)
+        {
+            EnsureVideoSurface();
+            if (VideoSurface is not { IsPlayerReady: true })
+            {
+                return;
+            }
             _pendingOpen = null;
             // Another file opened during the restart replaces the one that was playing, without its position.
             PlaybackCarryOver? carry = _carryOver?.Path == pending ? _carryOver : null;
@@ -645,6 +904,12 @@ public sealed partial class MainPage : Page
     /// </summary>
     public void RestartEngine()
     {
+        if (_session is null && _startup == StartupPhase.Ready)
+        {
+            // Engine hasn't been initialized yet; next playback start will read the updated settings directly.
+            App.Settings.MarkStarted(App.Settings.Current);
+            return;
+        }
         if (_session is { } session)
         {
             PlayerViewModel vm = session.ViewModel;
@@ -695,7 +960,14 @@ public sealed partial class MainPage : Page
             {
                 CopyDetailsLabel.Text = AppStrings.Get("Shell_EngineFailedCopied");
             }
-            _copiedTimer?.Start(); // Start on a running timer restarts the 2 seconds
+            if (_copiedTimer is null)
+            {
+                _copiedTimer = DispatcherQueue.CreateTimer();
+                _copiedTimer.Interval = TimeSpan.FromSeconds(2);
+                _copiedTimer.IsRepeating = false;
+                _copiedTimer.Tick += OnCopiedTimerTick;
+            }
+            _copiedTimer.Start(); // Start on a running timer restarts the 2 seconds
         }
         catch (Exception)
         {
@@ -723,8 +995,28 @@ public sealed partial class MainPage : Page
     {
         if (_session is not { } session)
         {
+            if (!IsEngineAvailable && _startup != StartupPhase.Starting)
+            {
+                return;
+            }
+            _pendingOpenRequest = new PendingOpenRequest(path, carry, link, fromQueue);
+            EnsureVideoSurface();
+            EnsureOsd();
+            StartEngineIfNeeded();
+            Render();
             return;
         }
+        EnsureVideoSurface();
+        EnsureOsd();
+        if (VideoSurface is not { IsPlayerReady: true })
+        {
+            _pendingOpenRequest = new PendingOpenRequest(path, carry, link, fromQueue);
+            return;
+        }
+        _pendingOpenRequest = null;
+        App.EnsureResumeLoadedSync();
+        App.EnsureClipsLoaded();
+        EnsureClipsSubscribed();
         EndTour(); // the user has gone on to watch something
         SaveResumePosition(background: true);
         // A link is remembered by its page address: the stream address expires within hours.
@@ -825,7 +1117,7 @@ public sealed partial class MainPage : Page
 
     private string? _lastDecoder;
 
-    private void OnToastRequested(ToastRequest request) => _toasts?.Show(request);
+    private void OnToastRequested(ToastRequest request) => EnsureToasts().Show(request);
 
     private void OnViewModelChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -909,8 +1201,12 @@ public sealed partial class MainPage : Page
         {
             return;
         }
-        SetDurationText(Timecode.FormatClock(vm.Duration, vm.Duration));
         UpdatePipSeek(vm);
+        if (Osd is null)
+        {
+            return;
+        }
+        SetDurationText(Timecode.FormatClock(vm.Duration, vm.Duration));
         if (UpdateLiveClock(vm))
         {
             return;
@@ -927,9 +1223,12 @@ public sealed partial class MainPage : Page
     private void SyncVolume()
     {
         double volume = _session?.ViewModel.Volume ?? TransportState.DefaultVolume;
-        _updatingVolume = true;
-        VolumeSlider.Value = Math.Clamp(volume, 0, 100);
-        _updatingVolume = false;
+        if (VolumeSlider is not null)
+        {
+            _updatingVolume = true;
+            VolumeSlider.Value = Math.Clamp(volume, 0, 100);
+            _updatingVolume = false;
+        }
         ShowVolume(volume);
     }
 
@@ -948,6 +1247,10 @@ public sealed partial class MainPage : Page
         if (volume > 0)
         {
             _lastAudibleVolume = volume;
+        }
+        if (VolumeButton is null)
+        {
+            return;
         }
         bool muted = TransportState.IsMuted(volume);
         VolumeButton.Content = muted ? MuteGlyph : VolumeGlyph;
@@ -1099,18 +1402,20 @@ public sealed partial class MainPage : Page
 
     private void ArmVolumeHover()
     {
-        if (_volumeHoverTimer is null)
-        {
-            return;
-        }
         if (_volumeHover.DueIn is { } due)
         {
+            if (_volumeHoverTimer is null)
+            {
+                _volumeHoverTimer = DispatcherQueue.CreateTimer();
+                _volumeHoverTimer.IsRepeating = false;
+                _volumeHoverTimer.Tick += OnVolumeHoverTimerTick;
+            }
             _volumeHoverTimer.Interval = due;
             _volumeHoverTimer.Start();
         }
         else
         {
-            _volumeHoverTimer.Stop();
+            _volumeHoverTimer?.Stop();
         }
     }
 
@@ -1204,10 +1509,15 @@ public sealed partial class MainPage : Page
     /// <summary>The one file picker, shared by Ctrl+O and both Open buttons.</summary>
     private async Task PickAndOpenAsync()
     {
-        if (_session is null || _host is not Window window)
+        if (!IsEngineAvailable || _host is not Window window)
         {
             return;
         }
+
+        // Pre-warm libmpv and the deferred render surface while the Windows file picker is open so playback begins immediately.
+        StartEngineIfNeeded();
+        EnsureVideoSurface();
+        EnsureOsd();
 
         var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.VideosLibrary };
         foreach (string extension in MediaFormats.Extensions)
@@ -1322,23 +1632,33 @@ public sealed partial class MainPage : Page
         if (shown)
         {
             App.EnsureSettingsControlsLoaded();
-            SettingsHost.Child ??= new SettingsView();
+            EnsureSettingsUi();
+            if (SettingsHost is not null)
+            {
+                SettingsHost.Child ??= new SettingsView();
+            }
             LeavePictureInPicture();
             _host?.SetFullScreen(false);
         }
-        if (_fader is null)
+        if (SettingsHost is not null)
         {
-            SettingsHost.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
+            if (_fader is null)
+            {
+                SettingsHost.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
+            }
+            else if (shown)
+            {
+                _fader.Enter(SettingsHost, ChromeFader.FromBelow);
+            }
+            else
+            {
+                _fader.Exit(SettingsHost, ChromeFader.FromBelow); // fades off over the player, which is already back
+            }
         }
-        else if (shown)
+        if (SettingsBackButton is not null)
         {
-            _fader.Enter(SettingsHost, ChromeFader.FromBelow);
+            SettingsBackButton.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
         }
-        else
-        {
-            _fader.Exit(SettingsHost, ChromeFader.FromBelow); // fades off over the player, which is already back
-        }
-        SettingsBackButton.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
         SettingsButton.Visibility = shown ? Visibility.Collapsed : Visibility.Visible;
         _chrome.SetHold(ChromeHolds.Settings, shown);
         Render();
@@ -1363,10 +1683,11 @@ public sealed partial class MainPage : Page
     /// <summary>Opens the dialog prefilled from the clipboard (a link only) with the text selected.</summary>
     private async void ShowOpenUrl(string? prefill = null)
     {
-        if (_session is null || _openUrl.Stage != OpenUrlStage.Closed)
+        if (!IsEngineAvailable || _openUrl.Stage != OpenUrlStage.Closed)
         {
             return;
         }
+        StartEngineIfNeeded();
         string? clipboard = prefill;
         try
         {
@@ -1506,7 +1827,7 @@ public sealed partial class MainPage : Page
 
     private async void StartResolvingStream(string link, PlaybackCarryOver? carry = null)
     {
-        if (_session is null)
+        if (!IsEngineAvailable && _startup != StartupPhase.Starting)
         {
             return;
         }
@@ -1525,13 +1846,18 @@ public sealed partial class MainPage : Page
         ArmOpenUrlTimer();
         Render();
 
+        // Pre-warm libmpv and the deferred render surface while yt-dlp resolves the stream URL.
+        StartEngineIfNeeded();
+        EnsureVideoSurface();
+        EnsureOsd();
+
         // A remembered size is asked for from the start; yt-dlp lists every size whatever was asked for.
         string savedQuality = App.Settings.Current.StreamQualityChoice;
         StreamResolutionOptions options = StreamOptions(RememberedQualitySelector(), QualityOptions.ForKey(savedQuality));
 
         try
         {
-            ResolvedStream resolved = await _streamResolver.ResolveAsync(link, options, cts.Token);
+            ResolvedStream resolved = await StreamResolver.ResolveAsync(link, options, cts.Token);
             if (cts.IsCancellationRequested || !_isLoaded)
             {
                 return;
@@ -1685,7 +2011,7 @@ public sealed partial class MainPage : Page
     {
         if (_failedStreamLink is { } link)
         {
-            _streamResolver.Invalidate(link);
+            StreamResolver.Invalidate(link);
             _streamFailure = null;
             StartResolvingStream(link);
         }
@@ -1718,18 +2044,20 @@ public sealed partial class MainPage : Page
 
     private void ArmOpenUrlTimer()
     {
-        if (_openUrlTimer is null)
-        {
-            return;
-        }
         if (_openUrl.DueIn is { } due)
         {
+            if (_openUrlTimer is null)
+            {
+                _openUrlTimer = DispatcherQueue.CreateTimer();
+                _openUrlTimer.IsRepeating = false;
+                _openUrlTimer.Tick += OnOpenUrlTimerTick;
+            }
             _openUrlTimer.Interval = due > TimeSpan.Zero ? due : TimeSpan.FromMilliseconds(1);
             _openUrlTimer.Start();
         }
         else
         {
-            _openUrlTimer.Stop();
+            _openUrlTimer?.Stop();
         }
     }
 
@@ -1785,8 +2113,24 @@ public sealed partial class MainPage : Page
         _recentsThumbCts = thumbCts;
 
         IReadOnlyList<RecentItem> items = App.Recents.Items;
+        if (items.Count == 0)
+        {
+            if (RecentsPanel is not null)
+            {
+                RecentsList.Children.Clear();
+                RecentsList.ColumnDefinitions.Clear();
+            }
+            Render();
+            return;
+        }
+
         bool[] missing = await Task.Run(() => items.Select(item => RecentDisplay.IsMissing(item, File.Exists)).ToArray());
         if (version != _recentsVersion || !_isLoaded)
+        {
+            return;
+        }
+        EnsureRecentsPanel();
+        if (RecentsPanel is null)
         {
             return;
         }
@@ -1874,10 +2218,13 @@ public sealed partial class MainPage : Page
     /// </summary>
     private async void OpenRecent(RecentItem recent)
     {
-        if (_session is null)
+        if (!IsEngineAvailable)
         {
             return;
         }
+        StartEngineIfNeeded();
+        EnsureVideoSurface();
+        EnsureOsd();
         if (recent.IsLink)
         {
             StartResolvingStream(recent.Location);
@@ -1937,7 +2284,11 @@ public sealed partial class MainPage : Page
             _dragPath = items.FirstOrDefault()?.Path;
             _dragFiles = items.OfType<IStorageFile>().Select(f => f.Path).Where(MediaFormats.IsSupported).ToArray();
             _dragFolders = items.OfType<IStorageFolder>().Select(f => f.Path).Where(p => p.Length > 0).ToArray();
-            _dragSupported = (_dragFiles.Length > 0 || _dragFolders.Length > 0) && _session is not null;
+            _dragSupported = (_dragFiles.Length > 0 || _dragFolders.Length > 0) && IsEngineAvailable;
+            if (_dragSupported)
+            {
+                StartEngineIfNeeded();
+            }
             e.AcceptedOperation = _dragSupported ? DataPackageOperation.Copy : DataPackageOperation.None;
         }
         catch (Exception)
@@ -2078,7 +2429,10 @@ public sealed partial class MainPage : Page
             {
                 UpdateClock(clockVm);
             }
-            _fader.Fade(TopScrim, visible);
+            if (TopScrim is not null)
+            {
+                _fader.Fade(TopScrim, visible);
+            }
             _fader.Fade(TitleText, visible);
             _fader.Fade(SettingsButton, visible);
             _fader.Fade(CaptionButtons, visible);
@@ -2087,9 +2441,12 @@ public sealed partial class MainPage : Page
                 _fader.Fade(PipChrome, visible);
                 PipChrome.IsHitTestVisible = visible;
             }
-            _fader.Fade(Osd, visible);
-            VideoSurface.FadeBackdrop(BackdropSlot.Bar, visible, _fader.DurationMilliseconds(visible));
-            Osd.IsHitTestVisible = visible;
+            if (Osd is not null)
+            {
+                _fader.Fade(Osd, visible);
+                Osd.IsHitTestVisible = visible;
+            }
+            VideoSurface?.FadeBackdrop(BackdropSlot.Bar, visible, _fader.DurationMilliseconds(visible));
         }
         SyncClipLayerVisibility();
         SyncBar();
@@ -2101,28 +2458,30 @@ public sealed partial class MainPage : Page
         _toasts?.SetBlocked((_chrome.Holds & (ChromeHolds.Flyout | ChromeHolds.Dialog | ChromeHolds.Tour)) != 0 || IsPictureInPicture);
         SyncSkipChapter();
 
-        if (_chromeTimer is null)
-        {
-            return;
-        }
         if (_chrome.DueIn is { } due)
         {
+            if (_chromeTimer is null)
+            {
+                _chromeTimer = DispatcherQueue.CreateTimer();
+                _chromeTimer.IsRepeating = false;
+                _chromeTimer.Tick += OnChromeTimerTick;
+            }
             // A countdown already running is fine to replace: re-arming restarts it from now.
             _chromeTimer.Interval = due > TimeSpan.Zero ? due : TimeSpan.FromMilliseconds(1);
             _chromeTimer.Start();
         }
         else
         {
-            _chromeTimer.Stop();
+            _chromeTimer?.Stop();
         }
     }
 
     /// <summary>The toast shares the spot above the card with the export chip and clip drawer, and sits above them.</summary>
     private void UpdateToastPlacement()
     {
-        bool controls = _chrome.IsVisible && Osd.Visibility == Visibility.Visible;
+        bool controls = _chrome.IsVisible && Osd is { Visibility: Visibility.Visible };
         double chip = ClipLayer is { Visibility: Visibility.Visible } clip ? clip.ActualHeight : 0;
-        _toasts?.SetControlsShown(controls, Osd.Height, chip);
+        _toasts?.SetControlsShown(controls, Osd?.Height ?? 0, chip);
         PlaceSkipChapter(controls, chip);
     }
 
@@ -2145,6 +2504,10 @@ public sealed partial class MainPage : Page
     /// <summary>Sizes the surface to the video's display aspect ratio, centred in the host.</summary>
     private void FitVideo()
     {
+        if (VideoSurface is null)
+        {
+            return;
+        }
         (int width, int height) = DisplayedVideoSize();
         double hostWidth = VideoHost.ActualWidth;
         double hostHeight = VideoHost.ActualHeight;
@@ -2220,24 +2583,48 @@ public sealed partial class MainPage : Page
         bool fullScreen = _host?.IsFullScreen == true;
 
         // Video, scrims and controls.
-        VideoSurface.Opacity = hasVideo ? 1 : 0;
+        if (hasVideo)
+        {
+            EnsureVideoSurface();
+        }
+        if (VideoSurface is not null)
+        {
+            VideoSurface.Opacity = hasVideo ? 1 : 0;
+        }
         VideoHost.Background = (fullScreen || pip) && hasVideo
             ? ThemeTokens.Get<Brush>(VideoHost, "AetherSurfaceLetterboxBrush")
             : null;
         ElementTheme dropTheme = hasVideo && _dragging ? ElementTheme.Dark : ElementTheme.Default;
         HomeView.RequestedTheme = dropTheme;
-        DropOutline.RequestedTheme = dropTheme;
+        if (_dragging)
+        {
+            EnsureDropChrome();
+        }
+        if (DropOutline is not null)
+        {
+            DropOutline.RequestedTheme = dropTheme;
+            DropOutline.Visibility = _dragging ? Visibility.Visible : Visibility.Collapsed;
+        }
         HomeView.Visibility = !_settingsShown && (!hasVideo || _dragging) ? Visibility.Visible : Visibility.Collapsed;
-        DropScrim.Visibility = hasVideo && _dragging ? Visibility.Visible : Visibility.Collapsed;
-        DropOutline.Visibility = _dragging ? Visibility.Visible : Visibility.Collapsed;
-        Osd.Visibility = hasVideo && !pip ? Visibility.Visible : Visibility.Collapsed;
-        if (hasVideo && !pip && App.Clips.Items.Count > 0)
+        if (DropScrim is not null)
+        {
+            DropScrim.Visibility = hasVideo && _dragging ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (hasVideo && !pip)
+        {
+            EnsureOsd();
+        }
+        if (Osd is not null)
+        {
+            Osd.Visibility = hasVideo && !pip ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (hasVideo && !pip && App.IsClipsCreated && App.Clips.Items.Count > 0)
         {
             EnsureClipLayer();
         }
         if (ClipLayer is not null)
         {
-            ClipLayer.Visibility = Osd.Visibility;
+            ClipLayer.Visibility = hasVideo && !pip ? Visibility.Visible : Visibility.Collapsed;
         }
         if (hasVideo && pip)
         {
@@ -2249,44 +2636,70 @@ public sealed partial class MainPage : Page
         }
         // ADR-0013: no blur in picture in picture; there is no card to blur behind.
         bool backdropAllowed = hasVideo && !pip;
-        VideoSurface.SetBackdropActive(BackdropSlot.Bar, backdropAllowed);
-        VideoSurface.SetBackdropActive(BackdropSlot.Sidebar, backdropAllowed && Rail.Visibility == Visibility.Visible);
-        VideoSurface.SetBackdropActive(BackdropSlot.SidePanel, backdropAllowed && _visibleSidePanel != SidePanel.None);
+        if (VideoSurface is not null)
+        {
+            VideoSurface.SetBackdropActive(BackdropSlot.Bar, backdropAllowed);
+            VideoSurface.SetBackdropActive(BackdropSlot.Sidebar, backdropAllowed && Rail is { Visibility: Visibility.Visible });
+            VideoSurface.SetBackdropActive(BackdropSlot.SidePanel, backdropAllowed && _visibleSidePanel != SidePanel.None);
+        }
         _backdropAllowed = backdropAllowed;
         PostBackdropRegion();
         TitleBar.Visibility = fullScreen ? Visibility.Collapsed : Visibility.Visible;
         PlaceRail();
         PlaceSidePanel();
         RefreshSidePanel();
-        TopScrim.Visibility = hasVideo && !fullScreen ? Visibility.Visible : Visibility.Collapsed;
+        if (hasVideo && !fullScreen)
+        {
+            EnsureTopScrim();
+        }
+        if (TopScrim is not null)
+        {
+            TopScrim.Visibility = hasVideo && !fullScreen ? Visibility.Visible : Visibility.Collapsed;
+        }
         string? fileName = _streamTitle ?? (HasVideo || vm?.Status == PlaybackStatus.Loading ? Path.GetFileName(_currentPath) : null);
         TitleBadgeText.Text = fileName ?? string.Empty;
         TitleText.Visibility = pip ? Visibility.Collapsed : Visibility.Visible;
         SettingsButton.Visibility = pip || _settingsShown ? Visibility.Collapsed : Visibility.Visible;
-        PipBackButton.Visibility = pip ? Visibility.Visible : Visibility.Collapsed;
+        if (pip)
+        {
+            EnsurePipBackButton();
+        }
+        if (PipBackButton is not null)
+        {
+            PipBackButton.Visibility = pip ? Visibility.Visible : Visibility.Collapsed;
+        }
         CaptionMinimize.Visibility = CaptionMaximize.Visibility = pip ? Visibility.Collapsed : Visibility.Visible;
         // Settings names itself beside its back arrow (6.1) in place of the app name and badge.
-        TitleAppName.Text = AppStrings.Get(_settingsShown ? "Settings_Title" : "App_Name");
+        if (_staticStringsApplied || _settingsShown)
+        {
+            TitleAppName.Text = AppStrings.Get(_settingsShown ? "Settings_Title" : "App_Name");
+        }
         TitleBadgeText.Visibility = fileName is not null && !_settingsShown ? Visibility.Visible : Visibility.Collapsed;
         TitleSeparator.Visibility = fileName is not null && !_settingsShown ? Visibility.Visible : Visibility.Collapsed;
 
-        (string glyph, string label) = TransportState.PlayButton(vm?.Status ?? PlaybackStatus.Idle) switch
+        if (Osd is not null || PipPlayPauseButton is not null)
         {
-            PlayButtonAction.Pause => (PauseGlyph, Tip("Transport_Pause", ShortcutAction.PlayPause)),
-            PlayButtonAction.Replay => (ReplayGlyph, Tip("Transport_Replay", ShortcutAction.PlayPause)),
-            _ => (PlayGlyph, Tip("Transport_Play", ShortcutAction.PlayPause)),
-        };
-        PlayPauseButton.Content = glyph;
-        ToolTipService.SetToolTip(PlayPauseButton, label);
-        AutomationProperties.SetName(PlayPauseButton, label);
-        if (PipPlayPauseButton is not null)
-        {
-            PipPlayPauseButton.Content = glyph;
-            ToolTipService.SetToolTip(PipPlayPauseButton, label);
-            AutomationProperties.SetName(PipPlayPauseButton, label);
+            (string glyph, string label) = TransportState.PlayButton(vm?.Status ?? PlaybackStatus.Idle) switch
+            {
+                PlayButtonAction.Pause => (PauseGlyph, Tip("Transport_Pause", ShortcutAction.PlayPause)),
+                PlayButtonAction.Replay => (ReplayGlyph, Tip("Transport_Replay", ShortcutAction.PlayPause)),
+                _ => (PlayGlyph, Tip("Transport_Play", ShortcutAction.PlayPause)),
+            };
+            if (Osd is not null)
+            {
+                PlayPauseButton.Content = glyph;
+                ToolTipService.SetToolTip(PlayPauseButton, label);
+                AutomationProperties.SetName(PlayPauseButton, label);
+                FullScreenButton.Content = fullScreen ? ExitFullScreenGlyph : FullScreenGlyph;
+                ToolTipService.SetToolTip(FullScreenButton, fullScreen ? AppStrings.Get("Transport_ExitFullScreen") : Tip("Transport_FullScreen", ShortcutAction.FullScreen));
+            }
+            if (PipPlayPauseButton is not null)
+            {
+                PipPlayPauseButton.Content = glyph;
+                ToolTipService.SetToolTip(PipPlayPauseButton, label);
+                AutomationProperties.SetName(PipPlayPauseButton, label);
+            }
         }
-        FullScreenButton.Content = fullScreen ? ExitFullScreenGlyph : FullScreenGlyph;
-        ToolTipService.SetToolTip(FullScreenButton, fullScreen ? AppStrings.Get("Transport_ExitFullScreen") : Tip("Transport_FullScreen", ShortcutAction.FullScreen));
 
         UpdateTaskbar(fileName);
         UpdateChapterButtons();
@@ -2310,6 +2723,27 @@ public sealed partial class MainPage : Page
         bool busy = false;
         bool streaming = _openUrl.Stage is OpenUrlStage.GettingStream or OpenUrlStage.StillWorking;
 
+        // Fast-path for frame-1 idle Home: XAML defaults already match en-us Resources.resw, avoiding synchronous
+        // MRT Core ResourceLoader initialization before first paint. ApplyStaticStrings() syncs immediately after.
+        if (!_staticStringsApplied
+            && _startup == StartupPhase.Ready
+            && !_dragging
+            && _streamFailure is null
+            && !streaming
+            && vm?.Status != PlaybackStatus.Loading)
+        {
+            TitleDot.Visibility = Visibility.Collapsed;
+            StatusDot.Fill = ToneBrush(StatusDot, Tone.Success);
+            StatusDetail.Visibility = Visibility.Collapsed;
+            StatusEngineInfo.Visibility = Visibility.Visible;
+            OpenActions.Visibility = Visibility.Visible;
+            OpenFileButton.IsEnabled = true;
+            OpenUrlButton.IsEnabled = true;
+            HeroGlyph.Visibility = Visibility.Visible;
+            return;
+        }
+        ApplyStaticStrings();
+
         // The strip reports the engine only; the renderer sits at its right end.
         (Tone Tone, string Label, string? Detail) engine = _startup switch
         {
@@ -2328,7 +2762,7 @@ public sealed partial class MainPage : Page
             {
                 SetHome(AppStrings.Get("Shell_DropToPlay"), AppStrings.Get("Shell_DropFormats"), null, engine);
             }
-            else if (_session is null && (_dragFiles.Length > 0 || _dragFolders.Length > 0))
+            else if (!IsEngineAvailable && (_dragFiles.Length > 0 || _dragFolders.Length > 0))
             {
                 SetHome(AppStrings.Get("Shell_EngineNotReadyTitle"), Path.GetFileName(_dragPath) ?? string.Empty, Tone.Warning, engine);
             }
@@ -2384,16 +2818,34 @@ public sealed partial class MainPage : Page
         }
 
         bool streamFailed = _streamFailure is not null && !_dragging;
-        StartupProgress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        if (busy && StartupProgress is null)
+        {
+            App.EnsureXamlControlsLoaded();
+            FindName(nameof(StartupProgress));
+        }
+        if (StartupProgress is not null)
+        {
+            StartupProgress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        }
         StatusEngineInfo.Visibility = _startup == StartupPhase.Ready ? Visibility.Visible : Visibility.Collapsed;
         OpenActions.Visibility = failed || _dragging || streaming || streamFailed ? Visibility.Collapsed : Visibility.Visible;
-        OpenFileButton.IsEnabled = _session is not null;
-        OpenUrlButton.IsEnabled = _session is not null;
+        OpenFileButton.IsEnabled = IsEngineAvailable;
+        OpenUrlButton.IsEnabled = IsEngineAvailable;
         bool showStream = streaming && !_dragging;
         HeroGlyph.Visibility = showStream ? Visibility.Collapsed : Visibility.Visible;
-        StreamProgress.Visibility = showStream ? Visibility.Visible : Visibility.Collapsed;
-        StreamProgress.IsActive = showStream;
-        StreamCancelButton.Visibility = showStream ? Visibility.Visible : Visibility.Collapsed;
+        if (showStream)
+        {
+            EnsureStreamProgress();
+        }
+        if (StreamProgress is not null)
+        {
+            StreamProgress.Visibility = showStream ? Visibility.Visible : Visibility.Collapsed;
+            StreamProgress.IsActive = showStream;
+        }
+        if (StreamCancelButton is not null)
+        {
+            StreamCancelButton.Visibility = showStream ? Visibility.Visible : Visibility.Collapsed;
+        }
         if (streamFailed)
         {
             EnsureStreamFailureActions();
@@ -2408,7 +2860,10 @@ public sealed partial class MainPage : Page
         }
         // Recents belong to the plain empty state: hidden until there is history (2.10).
         bool idle = _startup == StartupPhase.Ready && !_dragging && !streaming && !streamFailed && vm?.Status != PlaybackStatus.Loading;
-        RecentsPanel.Visibility = idle && RecentsList.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (RecentsPanel is not null)
+        {
+            RecentsPanel.Visibility = idle && RecentsList.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
         bool showFailureUi = failed && !_dragging;
         if (showFailureUi)
         {

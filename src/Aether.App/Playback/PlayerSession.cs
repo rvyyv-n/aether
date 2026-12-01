@@ -30,7 +30,7 @@ public sealed class PlayerSession : IDisposable
     private readonly FrameStepper _stepper;
     private readonly SeekCoalescer _seekCoalescer;
     private readonly FrameStepKeyInput _keys;
-    private readonly MpvVideoSurface _surface;
+    private MpvVideoSurface? _surface;
     private readonly LoopRestart _loop = new();
     private readonly FileEnd _fileEnd = new();
     private readonly MpvSettingsSync _settingsSync;
@@ -42,7 +42,7 @@ public sealed class PlayerSession : IDisposable
     private string _subtitleMargin = "";
     private bool _disposed;
 
-    private PlayerSession(MpvContext context, MpvVideoSurface surface, UIElement keyTarget, DispatcherQueue queue)
+    private PlayerSession(MpvContext context, MpvVideoSurface? surface, UIElement keyTarget, DispatcherQueue queue)
     {
         _surface = surface;
         _context = context;
@@ -61,7 +61,7 @@ public sealed class PlayerSession : IDisposable
             _events.Start();
 
             _keys = new FrameStepKeyInput(keyTarget, _stepper, queue);
-            surface.AttachPlayer(_context);
+            surface?.AttachPlayer(_context);
 
             _settingsSync = new MpvSettingsSync(args => _context.CommandAsync(new MpvCommand(args)));
             App.Settings.Changed += OnSettingChanged;
@@ -86,7 +86,7 @@ public sealed class PlayerSession : IDisposable
             _keys?.Dispose();
             _events?.Dispose();
             // Otherwise the surface keeps drawing the core being disposed here, and cannot recreate its picture after a device loss.
-            if (ReferenceEquals(surface.Player, context))
+            if (surface is not null && ReferenceEquals(surface.Player, context))
             {
                 surface.DetachPlayer();
             }
@@ -145,12 +145,11 @@ public sealed class PlayerSession : IDisposable
     /// another thread (see <see cref="EngineStartup"/>). The session owns the context from here on and
     /// disposes it, also when this throws.
     /// </summary>
-    public static PlayerSession Create(MpvContext context, MpvVideoSurface surface, UIElement keyTarget, DispatcherQueue queue)
+    public static PlayerSession Create(MpvContext context, MpvVideoSurface? surface, UIElement keyTarget, DispatcherQueue queue)
     {
         ArgumentNullException.ThrowIfNull(context);
         try
         {
-            ArgumentNullException.ThrowIfNull(surface);
             ArgumentNullException.ThrowIfNull(keyTarget);
             ArgumentNullException.ThrowIfNull(queue);
         }
@@ -160,6 +159,18 @@ public sealed class PlayerSession : IDisposable
             throw;
         }
         return new PlayerSession(context, surface, keyTarget, queue);
+    }
+
+    /// <summary>UI thread: attaches the lazily-realized video surface once playback is requested.</summary>
+    public void AttachSurface(MpvVideoSurface surface)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        if (_disposed || ReferenceEquals(_surface, surface))
+        {
+            return;
+        }
+        _surface = surface;
+        surface.AttachPlayer(_context);
     }
 
     /// <summary>
@@ -434,7 +445,7 @@ public sealed class PlayerSession : IDisposable
         _seekCoalescer.Reset();
         _keys.Dispose();
         _events.Dispose();
-        _surface.DetachPlayer();
+        _surface?.DetachPlayer();
         _context.Dispose();
     }
 }

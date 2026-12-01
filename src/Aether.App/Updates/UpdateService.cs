@@ -52,11 +52,11 @@ internal static class UpdateService
     private static async Task RunSchedulerAsync()
     {
         await App.SettingsLoaded.ConfigureAwait(false);
+        await Task.Delay(UpdateSchedule.StartupDelay).ConfigureAwait(false);
         if (Controller.Status.State == UpdateState.NotInstalled)
         {
             return;
         }
-        await Task.Delay(UpdateSchedule.StartupDelay).ConfigureAwait(false);
         while (true)
         {
             bool enabled = App.Settings.Current.UpdatesAutoCheck;

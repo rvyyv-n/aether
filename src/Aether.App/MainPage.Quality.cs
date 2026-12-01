@@ -50,14 +50,22 @@ public sealed partial class MainPage
         CancelQualitySwitch();
         _qualitySwitching = false;
         _qualityOptions = link?.Qualities ?? [];
-        QualityButton.Visibility = link is not null && IsBarControlEnabled(TransportBarControl.Quality)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        if (QualityButton is not null)
+        {
+            QualityButton.Visibility = link is not null && IsBarControlEnabled(TransportBarControl.Quality)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
         ShowQuality(link?.Quality ?? QualityOptions.Auto);
     }
 
-    private void UpdateQualityButtonVisibility(bool controlEnabled) =>
-        QualityButton.Visibility = controlEnabled && _currentWebLink is not null ? Visibility.Visible : Visibility.Collapsed;
+    private void UpdateQualityButtonVisibility(bool controlEnabled)
+    {
+        if (QualityButton is not null)
+        {
+            QualityButton.Visibility = controlEnabled && _currentWebLink is not null ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
 
     private void CancelQualitySwitch()
     {
@@ -73,6 +81,10 @@ public sealed partial class MainPage
     private void ShowQuality(QualityOption option)
     {
         _quality = option;
+        if (QualityButton is null)
+        {
+            return;
+        }
         string label = QualityLabel(option);
         QualityButton.Content = label;
         AutomationProperties.SetName(QualityButton, $"{AppStrings.Get("Transport_Quality")} {label}");
@@ -131,6 +143,10 @@ public sealed partial class MainPage
     // Filled while its menu is open, as Speed is.
     private void ApplyQualityLook()
     {
+        if (QualityButton is null)
+        {
+            return;
+        }
         if (_qualityMenuOpen)
         {
             QualityButton.Background = ThemeTokens.Get<Microsoft.UI.Xaml.Media.Brush>(QualityButton, "AetherFillEmphasisRestBrush");
@@ -183,7 +199,7 @@ public sealed partial class MainPage
 
         try
         {
-            ResolvedStream resolved = await _streamResolver.ResolveAsync(link, StreamOptions(option.FormatSelector(), option), cts.Token);
+            ResolvedStream resolved = await StreamResolver.ResolveAsync(link, StreamOptions(option.FormatSelector(), option), cts.Token);
             if (cts.IsCancellationRequested || !_isLoaded || _session != session || _currentWebLink != link)
             {
                 return;

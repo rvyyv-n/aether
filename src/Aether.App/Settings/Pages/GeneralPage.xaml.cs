@@ -49,11 +49,19 @@ public sealed partial class GeneralPage : Page
 
         Loaded += (_, _) =>
         {
+            App.EnsureRecentsLoaded();
+            _ = Task.Run(App.EnsureResumeLoadedSync);
             App.Recents.Changed -= OnRecentsChanged;
             App.Recents.Changed += OnRecentsChanged;
+            App.Resume.Changed -= OnRecentsChanged;
+            App.Resume.Changed += OnRecentsChanged;
             RefreshHistory();
         };
-        Unloaded += (_, _) => App.Recents.Changed -= OnRecentsChanged;
+        Unloaded += (_, _) =>
+        {
+            App.Recents.Changed -= OnRecentsChanged;
+            App.Resume.Changed -= OnRecentsChanged;
+        };
     }
 
     // The swatches come from the XAML, one per preset id; their colours from AccentPalette.

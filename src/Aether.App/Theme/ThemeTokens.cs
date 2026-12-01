@@ -10,7 +10,7 @@ namespace Aether_App;
 public static class ThemeTokens
 {
     private static readonly Dictionary<(string Theme, string Key), object> Cache = [];
-    private static readonly Windows.UI.ViewManagement.UISettings System = new();
+    private static Windows.UI.ViewManagement.UISettings? s_system;
 
     /// <summary>
     /// The theme the user's Appearance choice gives right now: Light or Dark as picked (OLED uses Dark), or Windows'
@@ -21,7 +21,9 @@ public static class ThemeTokens
     {
         ThemeModes.Light => ElementTheme.Light,
         ThemeModes.Dark or ThemeModes.Oled => ElementTheme.Dark,
-        _ => IsLight(System.GetColorValue(Windows.UI.ViewManagement.UIColorType.Background)) ? ElementTheme.Light : ElementTheme.Dark,
+        _ => IsLight((s_system ??= new Windows.UI.ViewManagement.UISettings()).GetColorValue(Windows.UI.ViewManagement.UIColorType.Background))
+            ? ElementTheme.Light
+            : ElementTheme.Dark,
     };
 
     /// <summary>True when Appearance is set to pure-black OLED Dark.</summary>
@@ -68,23 +70,23 @@ public static class ThemeTokens
         return false;
     }
 
-    // Searches every merged dictionary, since the Windows App SDK's own controls resources have Light and Dark
-    // dictionaries too and must not be mistaken for Aether's; a token missing from the one that was found would fall
-    // back to Windows' theme and come out in the wrong colours.
+    // Searches merged dictionaries in reverse order (matching WinUI's last-dictionary-wins precedence) so Aether's
+    // own DesignTokens.xaml resolves immediately without materializing XamlControlsResources's large theme tables.
     private static bool TryFind(ResourceDictionary dictionary, string theme, string key, out object? value)
     {
+        IList<ResourceDictionary> merged = dictionary.MergedDictionaries;
+        for (int i = merged.Count - 1; i >= 0; i--)
+        {
+            if (TryFind(merged[i], theme, key, out value))
+            {
+                return true;
+            }
+        }
         if (dictionary.ThemeDictionaries.TryGetValue(theme, out object? themed)
             && themed is ResourceDictionary themeDictionary
             && themeDictionary.TryGetValue(key, out value))
         {
             return true;
-        }
-        foreach (ResourceDictionary merged in dictionary.MergedDictionaries)
-        {
-            if (TryFind(merged, theme, key, out value))
-            {
-                return true;
-            }
         }
         value = null;
         return false;

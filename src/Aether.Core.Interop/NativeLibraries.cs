@@ -32,6 +32,30 @@ public static class NativeLibraries
     /// <summary>True if libmpv can be loaded. Does not keep the module loaded beyond the process default.</summary>
     public static bool IsMpvAvailable() => TryLoad(LibMpv, out _);
 
+    /// <summary>
+    /// Lightweight file-presence check for libmpv without calling <c>LoadLibrary</c> or mapping the 115 MB DLL into
+    /// memory. Used on idle Home startup so libmpv is only mapped once playback begins.
+    /// </summary>
+    public static bool IsMpvBinaryPresent()
+    {
+        ReadOnlySpan<string> candidates = [LibMpv, "libmpv-2.dll"];
+        string? searchDir = SearchDirectory;
+        string baseDir = AppContext.BaseDirectory;
+
+        foreach (string name in candidates)
+        {
+            if (searchDir is not null && File.Exists(Path.Combine(searchDir, name)))
+            {
+                return true;
+            }
+            if (!string.IsNullOrEmpty(baseDir) && File.Exists(Path.Combine(baseDir, name)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>True if ANGLE's EGL library can be loaded.</summary>
     public static bool IsAngleAvailable() => TryLoad(LibEgl, out _);
 

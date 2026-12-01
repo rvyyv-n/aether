@@ -16,6 +16,10 @@ public sealed partial class MainPage
 
     private void UpdateTaskbar(string? fileName)
     {
+        if (_session is null && fileName is null)
+        {
+            return;
+        }
         PlayerViewModel? vm = _session?.ViewModel;
         PlaybackStatus status = vm?.Status ?? PlaybackStatus.Idle;
         TaskbarControls controls = TaskbarControls.From(status, _playlist.CanGoPrevious, _playlist.CanGoNext);
@@ -156,7 +160,7 @@ public sealed partial class MainPage
     private async void OpenDropped(string[] files, string[] folders)
     {
         string[] queue = await Task.Run(() => FolderPlaylist.Dropped(files, folders, ListFolder));
-        if (queue.Length == 0 || !_isLoaded || _session is null)
+        if (queue.Length == 0 || !_isLoaded || !IsEngineAvailable)
         {
             return;
         }

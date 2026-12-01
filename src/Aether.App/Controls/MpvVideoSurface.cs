@@ -58,10 +58,17 @@ public sealed partial class MpvVideoSurface : SwapChainPanel
             return;
         }
         _player = player;
-        RestartLoop();
+        if (_loop is not null)
+        {
+            RestartLoop();
+        }
+        else if (IsLoaded)
+        {
+            StartLoop();
+        }
     }
 
-    /// <summary>UI thread: stops rendering the attached core (the surface clears to black). Does not dispose it.</summary>
+    /// <summary>UI thread: stops rendering the attached core. Does not dispose it.</summary>
     public void DetachPlayer()
     {
         if (_player is null)
@@ -69,7 +76,14 @@ public sealed partial class MpvVideoSurface : SwapChainPanel
             return;
         }
         _player = null;
-        RestartLoop();
+        if (BackendFactory is not null)
+        {
+            RestartLoop();
+        }
+        else
+        {
+            StopLoop(waitForExit: true);
+        }
     }
 
     /// <summary>The device was lost; the render thread is already recreating it. Raised on the UI thread with the HRESULT.</summary>
@@ -120,9 +134,10 @@ public sealed partial class MpvVideoSurface : SwapChainPanel
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        if (_loop is not null)
+        // Avoid allocating a D3D11 device + DXGI swap chain until a player or custom backend is actually attached.
+        if (_loop is not null || (_player is null && BackendFactory is null))
         {
-            return; // Loaded can fire again without an Unloaded in between
+            return;
         }
         StartLoop();
     }

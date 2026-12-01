@@ -19,6 +19,7 @@ public sealed partial class MainPage
         {
             return;
         }
+        App.EnsurePlayerStylesLoaded();
         FindName(nameof(PipChrome));
         if (PipChrome is not null)
         {

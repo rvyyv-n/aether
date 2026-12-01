@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Aether.Core.Playback.Settings;
 using Microsoft.Windows.AppLifecycle;
@@ -5,13 +6,23 @@ using Microsoft.Windows.AppLifecycle;
 namespace Aether_App;
 
 /// <summary>
-/// Hands a launch to the Aether that is already running (Open in the running window). Runs from
-/// <see cref="Program.Main"/>, before the app and its window exist.
+/// Hands a launch to the Aether that is already running (Open in the running window). Uses a lightweight Win32
+/// named kernel mutex in <see cref="Program.Main"/> so single-instance cold start avoids loading
+/// <c>Microsoft.Windows.AppLifecycle</c> before the first frame, while deferring AppInstance registration to right
+/// after first frame so subsequent launches still redirect seamlessly.
 /// </summary>
 internal static partial class SingleInstance
 {
     private const string MainKey = "main";
+    private const string MutexName = @"Local\AetherMediaPlayer_SingleInstance_v1";
+    private const int ErrorAlreadyExists = 183;
     private const uint RedirectTimeoutMs = 5000;
+
+    private static nint s_mutexHandle;
+    private static int s_registered;
+
+    [LibraryImport("kernel32.dll", EntryPoint = "CreateMutexW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial nint CreateMutex(nint attributes, [MarshalAs(UnmanagedType.Bool)] bool initialOwner, string name);
 
     [LibraryImport("kernel32.dll", EntryPoint = "CreateEventW", StringMarshalling = StringMarshalling.Utf16)]
     private static partial nint CreateEvent(nint attributes, [MarshalAs(UnmanagedType.Bool)] bool manualReset, [MarshalAs(UnmanagedType.Bool)] bool initialState, string? name);
@@ -29,21 +40,78 @@ internal static partial class SingleInstance
 
     /// <summary>
     /// True when this launch was passed to a running Aether, which the caller should then exit without starting.
-    /// Otherwise this process is the one other launches find (unless the setting is off, in which case it
-    /// runs alone). Registering is cheap, but reading the setting is not needed when nothing else is running.
+    /// When no other Aether is running, acquires the named mutex in ~0.02 ms without loading AppLifecycle.
     /// </summary>
     public static bool TryHandOff()
     {
+        nint mutex = CreateMutex(0, false, MutexName);
+        int lastError = Marshal.GetLastPInvokeError();
+        if (mutex != 0 && lastError != ErrorAlreadyExists)
+        {
+            s_mutexHandle = mutex;
+            return false;
+        }
+        if (mutex != 0)
+        {
+            CloseHandle(mutex);
+        }
+        return RedirectToExistingInstance();
+    }
+
+    /// <summary>
+    /// Registers this process with Windows AppLifecycle after the first frame so future launches can redirect
+    /// activation arguments to this running window. No-op for secondary or visual-audit instances.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void RegisterAfterStartup()
+    {
+        if (s_mutexHandle == 0 || VisualAuditSession.IsActive || Interlocked.Exchange(ref s_registered, 1) != 0)
+        {
+            return;
+        }
         try
         {
             AppInstance main = AppInstance.FindOrRegisterForKey(MainKey);
             if (main.IsCurrent)
             {
                 main.Activated += (_, arguments) => App.OnRedirectedActivation(arguments);
-                return false;
             }
+        }
+        catch (Exception e) when (e is COMException or InvalidOperationException)
+        {
+            // No AppLifecycle support: single-instance redirection simply unavailable.
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool RedirectToExistingInstance()
+    {
+        try
+        {
             if (!ReadOpenInRunningWindow())
             {
+                return false;
+            }
+
+            // If the first instance is mid-startup and hasn't reached RegisterAfterStartup() yet, wait briefly for
+            // its AppInstance registration before claiming the key ourselves.
+            AppInstance? target = FindRegisteredMainInstance();
+            long deadline = Environment.TickCount64 + 1200;
+            while (target is null && Environment.TickCount64 < deadline)
+            {
+                Thread.Sleep(25);
+                target = FindRegisteredMainInstance();
+            }
+
+            if (target is not null)
+            {
+                return Redirect(target);
+            }
+
+            AppInstance main = AppInstance.FindOrRegisterForKey(MainKey);
+            if (main.IsCurrent)
+            {
+                main.Activated += (_, arguments) => App.OnRedirectedActivation(arguments);
                 return false;
             }
             return Redirect(main);
@@ -52,6 +120,18 @@ internal static partial class SingleInstance
         {
             return false; // no single instance support: just run
         }
+    }
+
+    private static AppInstance? FindRegisteredMainInstance()
+    {
+        foreach (AppInstance instance in AppInstance.GetInstances())
+        {
+            if (!instance.IsCurrent && string.Equals(instance.Key, MainKey, StringComparison.Ordinal))
+            {
+                return instance;
+            }
+        }
+        return null;
     }
 
     // The settings store loads in the background once the app is up; here nothing else is running yet, and the file is tiny.

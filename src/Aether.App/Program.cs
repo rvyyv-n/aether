@@ -1,4 +1,5 @@
 using System.Runtime;
+using System.Runtime.CompilerServices;
 using Aether.Core.Interop.Mpv;
 using Aether_App.Updates;
 using Microsoft.UI.Dispatching;
@@ -14,14 +15,14 @@ namespace Aether_App;
 public static class Program
 {
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
-        // Velopack's install, update and uninstall hooks run Aether with special arguments and exit, so this comes before anything else.
-        VelopackApp.Build()
-            .OnAfterInstallFastCallback(_ => ShellIntegration.RegisterForInstall())
-            .OnAfterUpdateFastCallback(_ => ShellIntegration.Register(AppContext.BaseDirectory))
-            .OnBeforeUninstallFastCallback(_ => ShellIntegration.RemoveForUninstall())
-            .Run();
+        // Velopack's install, update and uninstall hooks run Aether with --veloapp-* / --squirrel-* arguments and exit.
+        // Isolating the Velopack call in a non-inlined method avoids loading Velopack.dll on normal launches.
+        if (HasVelopackHookArg(args))
+        {
+            RunVelopackHooks();
+        }
 
         // Unpackaged WinUI 3 MRT Core and native dependency resolution require the base directory
         // to be the working directory when launched via shell verbs, shortcuts, or external paths.
@@ -48,6 +49,29 @@ public static class Program
         // so the process does not end with mpv's threads half stopped, but never hold up exit for long.
         MpvContext.WaitForDestroyedCores(2000);
         MainPage.WaitForLanServerStop(1000);
+        PerfLog.Flush();
         return VisualAuditSession.ExitCode;
     }
+
+    private static bool HasVelopackHookArg(string[] args)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg.StartsWith("--veloapp-", StringComparison.OrdinalIgnoreCase)
+                || arg.StartsWith("--squirrel-", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void RunVelopackHooks() =>
+        VelopackApp.Build()
+            .OnAfterInstallFastCallback(_ => ShellIntegration.RegisterForInstall())
+            .OnAfterUpdateFastCallback(_ => ShellIntegration.Register(AppContext.BaseDirectory))
+            .OnBeforeUninstallFastCallback(_ => ShellIntegration.RemoveForUninstall())
+            .Run();
 }

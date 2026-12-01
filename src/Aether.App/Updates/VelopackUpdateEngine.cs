@@ -1,5 +1,6 @@
 using Aether.Core.Playback.Updates;
 using Velopack;
+using Velopack.Locators;
 using Velopack.Sources;
 
 namespace Aether_App.Updates;
@@ -11,9 +12,20 @@ namespace Aether_App.Updates;
 /// </summary>
 internal sealed class VelopackUpdateEngine : IUpdateEngine
 {
-    // Pre-releases are included so beta testers move from one beta to the next (ADR-0021); revisit once 1.0 is out.
-    private readonly UpdateManager _manager = new(new GithubSource(UpdateFeed.RepositoryUrl, null, prerelease: true));
+    private readonly UpdateManager _manager;
     private UpdateInfo? _found;
+
+    public VelopackUpdateEngine()
+    {
+        // Program.Main only runs VelopackApp hooks eagerly for --veloapp-* / --squirrel-* arguments so normal cold
+        // start avoids loading Velopack.dll; initialize the locator lazily here on first update/About access.
+        if (!VelopackLocator.IsCurrentSet)
+        {
+            VelopackApp.Build().SetArgs([]).Run();
+        }
+        // Pre-releases are included so beta testers move from one beta to the next (ADR-0021); revisit once 1.0 is out.
+        _manager = new UpdateManager(new GithubSource(UpdateFeed.RepositoryUrl, null, prerelease: true));
+    }
 
     public bool IsInstalled => _manager.IsInstalled;
 
