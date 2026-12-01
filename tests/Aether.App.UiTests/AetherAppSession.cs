@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using FlaUI.Core;
@@ -93,7 +94,31 @@ internal sealed class AetherAppSession : IDisposable
         try
         {
             process = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start '{exePath}'.");
-            app = Application.Attach(process.Id);
+            app = Retry.WhileNull(
+                () =>
+                {
+                    if (process.HasExited)
+                    {
+                        throw new InvalidOperationException(
+                            $"Aether exited prematurely during UI test launch with exit code {process.ExitCode}.");
+                    }
+                    try
+                    {
+                        return Application.Attach(process.Id);
+                    }
+                    catch (Win32Exception)
+                    {
+                        // Windows PEB/module list may not be initialized immediately after CreateProcess (ERROR_PARTIAL_COPY).
+                        return null;
+                    }
+                    catch (InvalidOperationException) when (!process.HasExited)
+                    {
+                        return null;
+                    }
+                },
+                timeout: TimeSpan.FromSeconds(5),
+                interval: TimeSpan.FromMilliseconds(50)).Result
+                ?? throw new TimeoutException($"Timed out attaching FlaUI to Aether process {process.Id}.");
             Window? window = Retry.WhileNull(
                 () =>
                 {

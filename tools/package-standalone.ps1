@@ -64,8 +64,13 @@ $publishArgs = @(
 if ($Version) {
     $publishArgs += "-p:Version=$Version"
 }
-# Native AOT needs the C++ build tools and has not been verified end to end yet, so the default stays a plain self-contained publish.
+# Native AOT needs the C++ build tools, so the default stays a self-contained ReadyToRun publish.
 if ($NativeAot) {
+    # Microsoft.NETCore.Native.Windows.targets invokes vswhere.exe to locate MSVC link.exe; ensure it is on PATH if installed.
+    $vsInstallerDir = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer"
+    if (-not (Get-Command vswhere.exe -ErrorAction SilentlyContinue) -and (Test-Path (Join-Path $vsInstallerDir "vswhere.exe"))) {
+        $env:PATH = "$vsInstallerDir;$env:PATH"
+    }
     $publishArgs += "-p:PublishAot=true"
 } else {
     $publishArgs += "-p:PublishAot=false", "-p:PublishTrimmed=false", "-p:PublishReadyToRun=true"
@@ -125,12 +130,16 @@ Set-Content -Path (Join-Path $PortableDir "run-portable.cmd") -Value $runPortabl
 Write-Host "       [OK] Portable launchers created." -ForegroundColor Green
 
 # Step 4: Create zip archive
-Write-Host "[4/4] Creating portable distribution archive (Aether-portable.zip)..." -ForegroundColor Cyan
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-if (Test-Path $ZipFile) { Remove-Item $ZipFile -Force }
-[System.IO.Compression.ZipFile]::CreateFromDirectory($PortableDir, $ZipFile, [System.IO.Compression.CompressionLevel]::Optimal, $false)
-$zipSizeMb = [math]::Round((Get-Item $ZipFile).Length / 1MB, 2)
-Write-Host "       [OK] Created $ZipFile ($zipSizeMb MB)." -ForegroundColor Green
+if (-not $SkipZip) {
+    Write-Host "[4/4] Creating portable distribution archive (Aether-portable.zip)..." -ForegroundColor Cyan
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    if (Test-Path $ZipFile) { Remove-Item $ZipFile -Force }
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($PortableDir, $ZipFile, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+    $zipSizeMb = [math]::Round((Get-Item $ZipFile).Length / 1MB, 2)
+    Write-Host "       [OK] Created $ZipFile ($zipSizeMb MB)." -ForegroundColor Green
+} else {
+    Write-Host "[4/4] Skipping portable zip archive (-SkipZip)." -ForegroundColor Yellow
+}
 
 Write-Host ""
 Write-Host "====================================================================" -ForegroundColor Green
@@ -138,8 +147,12 @@ Write-Host "                   PACKAGING COMPLETED SUCCESSFULLY!                
 Write-Host "====================================================================" -ForegroundColor Green
 Write-Host ""
 Write-Host "Generated Artifacts in dist/:" -ForegroundColor White
-Write-Host "  1. Portable Zip:        $ZipFile ($zipSizeMb MB)" -ForegroundColor Cyan
-Write-Host "  2. Portable Directory:  $PortableDir" -ForegroundColor Cyan
+if (-not $SkipZip) {
+    Write-Host "  1. Portable Zip:        $ZipFile ($zipSizeMb MB)" -ForegroundColor Cyan
+    Write-Host "  2. Portable Directory:  $PortableDir" -ForegroundColor Cyan
+} else {
+    Write-Host "  1. Portable Directory:  $PortableDir" -ForegroundColor Cyan
+}
 Write-Host ""
 Write-Host "Usage:" -ForegroundColor White
 Write-Host "  - Run 'dist\Aether-portable\run-portable.cmd' to run portably anywhere."

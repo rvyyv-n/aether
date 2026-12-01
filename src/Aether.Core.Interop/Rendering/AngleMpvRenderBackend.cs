@@ -31,7 +31,6 @@ internal sealed unsafe class AngleMpvRenderBackend : IVideoRenderBackend
     private readonly bool _enableDiagnostics;
 
     private VideoFrameCache? _frameCache;
-    private bool _frameCacheFailed;
     private bool _videoStale = true;
     private bool _cacheValid;
     private bool _externallyPaced;
@@ -45,12 +44,13 @@ internal sealed unsafe class AngleMpvRenderBackend : IVideoRenderBackend
     private double _lastCpuFlushMs;
     private int _lastBlurCardCount;
 
-    private AngleMpvRenderBackend(AngleBridge bridge, MpvRenderContext? render, BackdropSource? backdropSource, BackdropBlurPass? backdrop, bool enableDiagnostics)
+    private AngleMpvRenderBackend(AngleBridge bridge, MpvRenderContext? render, BackdropSource? backdropSource, BackdropBlurPass? backdrop, VideoFrameCache? frameCache, bool enableDiagnostics)
     {
         _bridge = bridge;
         _render = render;
         _backdropSource = backdropSource;
         _backdrop = backdrop;
+        _frameCache = frameCache;
         _enableDiagnostics = enableDiagnostics;
     }
 
@@ -102,18 +102,26 @@ internal sealed unsafe class AngleMpvRenderBackend : IVideoRenderBackend
     {
         // Loads libEGL.dll first, so mpv's own LoadLibrary("libEGL.dll") binds to this module.
         AngleBridge bridge = AngleBridge.Create(device, presenter);
+        MpvRenderContext? render = null;
+        BackdropBlurPass? backdrop = null;
+        VideoFrameCache? frameCache = null;
         try
         {
             // The context is current; mpv's d3d11va interop finds our device through the EGL display.
-            MpvRenderContext? render = mpv is null
+            render = mpv is null
                 ? null
                 : MpvRenderContext.CreateOpenGL(mpv, AngleBridge.GetProcAddressCallback, bridge.GetProcAddressContext, frameReadyEvent);
             // Only a video frame has a card to blur behind; a null pass leaves the plain tint.
-            BackdropBlurPass? backdrop = render is not null && backdropSource is not null ? BackdropBlurPass.Create(bridge) : null;
-            return new AngleMpvRenderBackend(bridge, render, backdropSource, backdrop, enableDiagnostics);
+            backdrop = render is not null && backdropSource is not null ? BackdropBlurPass.Create(bridge) : null;
+            // Pre-allocate the tiny wrapper (zero VRAM until EnsureSize) so first blur allocates nothing on the render thread.
+            frameCache = backdrop is not null ? VideoFrameCache.Create(bridge) : null;
+            return new AngleMpvRenderBackend(bridge, render, backdropSource, backdrop, frameCache, enableDiagnostics);
         }
         catch
         {
+            frameCache?.Dispose();
+            backdrop?.Dispose();
+            render?.Dispose();
             bridge.Dispose();
             throw;
         }
@@ -200,25 +208,13 @@ internal sealed unsafe class AngleMpvRenderBackend : IVideoRenderBackend
 
         if (!needCache)
         {
+            UpdateBlurIdleClock(Stopwatch.GetTimestamp());
             if (!_videoStale && _cacheValid && _frameCache is { } cached
                 && cached.Width == (int)width && cached.Height == (int)height)
             {
                 _lastFrameFlags |= GpuFrameFlags.VideoCacheUsed;
                 cached.CopyToBackBuffer();
                 return;
-            }
-            if (_frameCache is { Width: > 0 } idleCache)
-            {
-                long now = Stopwatch.GetTimestamp();
-                if (_blurInactiveSince == 0)
-                {
-                    _blurInactiveSince = now;
-                }
-                else if (Stopwatch.GetElapsedTime(_blurInactiveSince, now) >= FrameCacheIdleRelease)
-                {
-                    idleCache.ReleaseStorage();
-                    _cacheValid = false;
-                }
             }
             _lastFrameFlags |= GpuFrameFlags.DirectToBackBuffer;
             MpvException.ThrowIfError(_render!.RenderOpenGL(0, (int)width, (int)height, AngleBridge.RenderFlipY, blockForTargetTime), "mpv_render_context_render");
@@ -229,25 +225,11 @@ internal sealed unsafe class AngleMpvRenderBackend : IVideoRenderBackend
 
         _blurInactiveSince = 0;
 
-        bool allocatedNow = false;
-        if (_frameCache is null && !_frameCacheFailed)
-        {
-            _frameCache = VideoFrameCache.Create(_bridge);
-            if (_frameCache is null)
-            {
-                _frameCacheFailed = true;
-            }
-            else
-            {
-                allocatedNow = true;
-            }
-        }
-
         if (_frameCache is { } cache)
         {
             if (cache.EnsureSize(width, height, out bool reallocated))
             {
-                if (allocatedNow || reallocated)
+                if (reallocated)
                 {
                     _lastFrameFlags |= GpuFrameFlags.VideoCacheAllocated;
                     _videoCacheAllocations++;
@@ -265,12 +247,50 @@ internal sealed unsafe class AngleMpvRenderBackend : IVideoRenderBackend
             // The cache texture could not be built: draw straight to the back buffer from now on.
             cache.Dispose();
             _frameCache = null;
-            _frameCacheFailed = true;
         }
         _lastFrameFlags |= GpuFrameFlags.DirectToBackBuffer;
         MpvException.ThrowIfError(_render!.RenderOpenGL(0, (int)width, (int)height, AngleBridge.RenderFlipY, blockForTargetTime), "mpv_render_context_render");
         _videoStale = false;
         _cacheValid = false;
+    }
+
+    public void TickIdle(long nowTicks)
+    {
+        if (_frameCache is not { Width: > 0 })
+        {
+            return;
+        }
+        if (_backdrop is not null && _backdropSource!.HasActiveFrames(nowTicks))
+        {
+            _blurInactiveSince = 0;
+            return;
+        }
+        if (UpdateBlurIdleClock(nowTicks))
+        {
+            _bridge.Flush();
+        }
+    }
+
+    private bool UpdateBlurIdleClock(long nowTicks)
+    {
+        if (_frameCache is not { Width: > 0 } idleCache)
+        {
+            _blurInactiveSince = 0;
+            return false;
+        }
+        if (_blurInactiveSince == 0)
+        {
+            _blurInactiveSince = nowTicks;
+            return false;
+        }
+        if (Stopwatch.GetElapsedTime(_blurInactiveSince, nowTicks) >= FrameCacheIdleRelease)
+        {
+            idleCache.ReleaseStorage();
+            _cacheValid = false;
+            _blurInactiveSince = 0;
+            return true;
+        }
+        return false;
     }
 
     public void ReportSwap() => _render?.ReportSwap();

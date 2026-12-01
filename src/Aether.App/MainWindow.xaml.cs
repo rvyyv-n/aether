@@ -146,6 +146,8 @@ public sealed partial class MainWindow : Window, IShellWindow
     private ElementTheme _lastAppliedActualTheme;
     private bool _closed;
 
+    internal bool IsClosed => _closed;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -187,6 +189,7 @@ public sealed partial class MainWindow : Window, IShellWindow
         Closed += (_, _) =>
         {
             _closed = true;
+            App.OnMainWindowClosing();
             Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= firstFrame;
             Shell.LayoutUpdated -= OnShellLayoutUpdated;
             Shell.ActualThemeChanged -= OnShellActualThemeChanged;

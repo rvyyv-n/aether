@@ -9,7 +9,6 @@ using Aether_App.Input;
 using Aether_App.Playback;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
-using Microsoft.Windows.AppLifecycle;
 
 namespace Aether_App;
 
@@ -22,16 +21,21 @@ public partial class App : Application
     private static readonly TimeSpan RestoreWait = TimeSpan.FromMilliseconds(25);
 
     private static readonly object RedirectGate = new();
+    private static readonly List<PendingHandoff> s_pendingHandoffs = new();
+    private static readonly Queue<Guid> s_handledLaunchOrder = new();
+    private static readonly HashSet<Guid> s_handledLaunchIds = new();
+    private const int MaxHandledLaunchIds = 64;
     private static MainWindow? s_window;
     private static DispatcherQueue? s_queue;
+    private static bool s_closing;
     private static string? s_earlyPath; // a file handed over before the window existed
     private static bool s_earlyActivation;
     private static Task s_startupLoad = Task.CompletedTask;
     private static int s_startupPreloaded;
     private static bool? s_mpvBinaryPresent;
-    private static int s_recentsLoadStarted;
-    private static int s_resumeLoadStarted;
-    private static int s_clipsLoadStarted;
+    private static readonly SingleFlightLoader s_recentsLoader = new(() => Recents.Load());
+    private static readonly SingleFlightLoader s_resumeLoader = new(() => Resume.Load());
+    private static readonly SingleFlightLoader s_clipsLoader = new(() => Clips.Load());
     private static bool s_xamlControlsLoaded;
     private static bool s_playerStylesLoaded;
     private static bool s_settingsControlsLoaded;
@@ -117,39 +121,23 @@ public partial class App : Application
         }
     }
 
-    /// <summary>Starts loading recents (and resume progress bars if recents exist) off the UI thread once.</summary>
-    internal static void EnsureRecentsLoaded()
-    {
-        if (Interlocked.Exchange(ref s_recentsLoadStarted, 1) == 0)
-        {
-            _ = Task.Run(() =>
-            {
-                Recents.Load();
-                if (Recents.Items.Count > 0)
-                {
-                    EnsureResumeLoadedSync();
-                }
-            });
-        }
-    }
+    /// <summary>Starts loading saved recents on a background thread once; all callers share the same task.</summary>
+    internal static Task EnsureRecentsLoadedAsync() => s_recentsLoader.EnsureLoadedAsync();
 
-    /// <summary>Loads saved resume positions once (tiny JSON file); safe to call on any thread.</summary>
-    internal static void EnsureResumeLoadedSync()
-    {
-        if (Interlocked.Exchange(ref s_resumeLoadStarted, 1) == 0)
-        {
-            Resume.Load();
-        }
-    }
+    /// <summary>Blocks until saved recents have finished loading (runs synchronously once if not yet started).</summary>
+    internal static void EnsureRecentsLoaded() => s_recentsLoader.EnsureLoaded();
 
-    /// <summary>Starts loading saved clip shelf entries on a background thread once.</summary>
-    internal static void EnsureClipsLoaded()
-    {
-        if (Interlocked.Exchange(ref s_clipsLoadStarted, 1) == 0)
-        {
-            _ = Task.Run(() => Clips.Load());
-        }
-    }
+    /// <summary>Starts loading saved resume positions on a background thread once; all callers share the same task.</summary>
+    internal static Task EnsureResumeLoadedAsync() => s_resumeLoader.EnsureLoadedAsync();
+
+    /// <summary>Blocks until saved resume positions have finished loading (runs synchronously once if not yet started).</summary>
+    internal static void EnsureResumeLoaded() => s_resumeLoader.EnsureLoaded();
+
+    /// <summary>Starts loading saved clip shelf entries on a background thread once; all callers share the same task.</summary>
+    internal static Task EnsureClipsLoadedAsync() => s_clipsLoader.EnsureLoadedAsync();
+
+    /// <summary>Blocks until saved clip shelf entries have finished loading (runs synchronously once if not yet started).</summary>
+    internal static void EnsureClipsLoaded() => s_clipsLoader.EnsureLoaded();
 
     /// <summary>
     /// Lazily inserts WinUI's <c>XamlControlsResources</c> at index 0 (below <c>DesignTokens.xaml</c> so Aether's
@@ -279,30 +267,155 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// Any thread: another launch was handed to this window (Open in the running window). Opens its file, if it
-    /// has one, and brings the window to the front.
-    /// </summary>
-    public static void OnRedirectedActivation(AppActivationArguments arguments)
+    private sealed class PendingHandoff(Guid launchId, long deadlineTickMs)
     {
-        string? path = LaunchPath(arguments);
+        public Guid LaunchId { get; } = launchId;
+        public long DeadlineTickMs { get; } = deadlineTickMs;
+        public TaskCompletionSource<bool> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Claimed;
+        public bool Cancelled;
+    }
+
+    private static bool RecordHandledLaunchIdLocked(Guid launchId)
+    {
+        if (!s_handledLaunchIds.Add(launchId))
+        {
+            return false;
+        }
+        s_handledLaunchOrder.Enqueue(launchId);
+        while (s_handledLaunchOrder.Count > MaxHandledLaunchIds)
+        {
+            s_handledLaunchIds.Remove(s_handledLaunchOrder.Dequeue());
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// UI thread: called when the main window begins closing so single-instance readiness is withdrawn before
+    /// DispatcherQueue teardown while the primary mutex stays held until process teardown finishes.
+    /// </summary>
+    internal static void OnMainWindowClosing()
+    {
+        RejectPendingHandoffs();
+        SingleInstance.WithdrawReadiness();
+    }
+
+    /// <summary>
+    /// Any thread: marks the app closing and immediately rejects any unclaimed queued single-instance handoffs
+    /// that have not yet run on the UI thread, so waiting secondary launches receive a NACK without stalling.
+    /// </summary>
+    internal static void RejectPendingHandoffs()
+    {
+        List<PendingHandoff>? pending = null;
         lock (RedirectGate)
         {
+            s_closing = true;
+            s_window = null;
+            s_queue = null;
+            if (s_pendingHandoffs.Count > 0)
+            {
+                pending = new List<PendingHandoff>(s_pendingHandoffs.Count);
+                foreach (PendingHandoff item in s_pendingHandoffs)
+                {
+                    if (!item.Claimed)
+                    {
+                        item.Cancelled = true;
+                        pending.Add(item);
+                    }
+                }
+                s_pendingHandoffs.Clear();
+            }
+        }
+        if (pending is not null)
+        {
+            foreach (PendingHandoff item in pending)
+            {
+                item.Completion.TrySetResult(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Any thread: another launch handed a media path (or empty focus request) over a dedicated per-launch pipe.
+    /// Resolves <c>true</c> only when the UI thread atomically claims the handoff before <paramref name="deadlineTickMs"/>
+    /// and <paramref name="ct"/> (or deduplicates a retry with the same <paramref name="launchId"/>); claim and expiry
+    /// are strictly mutually exclusive under <see cref="RedirectGate"/>.
+    /// </summary>
+    internal static async Task<bool> OnRedirectedPathAsync(Guid launchId, string? path, long deadlineTickMs, CancellationToken ct)
+    {
+        PendingHandoff pending;
+        lock (RedirectGate)
+        {
+            if (s_closing || ct.IsCancellationRequested || Environment.TickCount64 >= deadlineTickMs)
+            {
+                return false;
+            }
+            if (s_handledLaunchIds.Contains(launchId))
+            {
+                return true;
+            }
             if (s_window is not { } window || s_queue is not { } queue)
             {
+                RecordHandledLaunchIdLocked(launchId);
                 s_earlyPath = path;
                 s_earlyActivation = true;
-                return;
+                return true;
             }
-            queue.TryEnqueue(() =>
+            pending = new PendingHandoff(launchId, deadlineTickMs);
+            s_pendingHandoffs.Add(pending);
+            bool enqueued = queue.TryEnqueue(() =>
             {
-                if (path is not null)
+                bool shouldOpen;
+                lock (RedirectGate)
                 {
-                    window.OpenWhenReady(path);
+                    s_pendingHandoffs.Remove(pending);
+                    if (pending.Cancelled
+                        || ct.IsCancellationRequested
+                        || Environment.TickCount64 >= pending.DeadlineTickMs
+                        || s_closing
+                        || window.IsClosed)
+                    {
+                        pending.Cancelled = true;
+                        pending.Completion.TrySetResult(false);
+                        return;
+                    }
+                    pending.Claimed = true;
+                    shouldOpen = RecordHandledLaunchIdLocked(launchId);
                 }
-                window.BringToFront();
+                if (shouldOpen)
+                {
+                    if (path is not null)
+                    {
+                        window.OpenWhenReady(path);
+                    }
+                    window.BringToFront();
+                }
+                pending.Completion.TrySetResult(true);
             });
+            if (!enqueued)
+            {
+                pending.Cancelled = true;
+                s_pendingHandoffs.Remove(pending);
+                return false;
+            }
         }
+
+        using CancellationTokenRegistration reg = ct.Register(static state =>
+        {
+            var item = (PendingHandoff)state!;
+            lock (RedirectGate)
+            {
+                if (item.Claimed)
+                {
+                    return;
+                }
+                item.Cancelled = true;
+                s_pendingHandoffs.Remove(item);
+            }
+            item.Completion.TrySetResult(false);
+        }, pending);
+
+        return await pending.Completion.Task.ConfigureAwait(false);
     }
 
     /// <summary>Any thread: runs <paramref name="action"/> on the UI thread; dropped if the window is gone.</summary>
@@ -313,25 +426,6 @@ public partial class App : Application
 
     /// <summary>UI thread: closes Settings and shows the first-run tour again (Settings › About).</summary>
     public static void ShowTour() => s_window?.ShowTour();
-
-    private static string? LaunchPath(AppActivationArguments arguments)
-    {
-        try
-        {
-            return arguments.Data switch
-            {
-                Windows.ApplicationModel.Activation.IFileActivatedEventArgs files =>
-                    LaunchArguments.FirstMediaPath(files.Files.Select(f => f.Path)),
-                Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs launch =>
-                    LaunchArguments.FirstMediaPath(LaunchArguments.Split(launch.Arguments)),
-                _ => null,
-            };
-        }
-        catch (Exception)
-        {
-            return null;
-        }
-    }
 
     /// <summary>The media file the app was started with: a file activation (double-click) or a command-line argument.</summary>
     private static string? LaunchPath(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
@@ -352,7 +446,7 @@ public partial class App : Application
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static string? TryGetFileActivationPath()
+    internal static string? TryGetFileActivationPath()
     {
         try
         {

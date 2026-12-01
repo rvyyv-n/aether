@@ -14,8 +14,11 @@ public sealed class ClipExportService : IDisposable
     private const double RetryRateMargin = 0.97;
 
     private readonly CancellationTokenSource _lifetime = new();
+    private readonly object _probeLock = new();
+    private long _probeGeneration;
     private volatile string _ffmpegPath;
     private volatile bool _isFfmpegAvailable;
+    private volatile bool _isFfmpegChecked;
     private volatile string? _ffmpegVersionLine;
     private readonly IProcessRunner _runner;
     private readonly IEncoderCache? _encoderCache;
@@ -36,37 +39,47 @@ public sealed class ClipExportService : IDisposable
     }
 
     public bool IsFfmpegAvailable => _isFfmpegAvailable;
+    public bool IsFfmpegChecked => _isFfmpegChecked;
     public string? FfmpegVersionLine => _ffmpegVersionLine;
 
     // Running the binary once pulls it into the OS file cache so the first real export doesn't
     // pay for a cold disk read or the first-run security scan.
     public async Task PreWarmAsync(string ffmpegPath = "ffmpeg.exe", CancellationToken ct = default)
     {
-        _ffmpegPath = ffmpegPath;
-
-        var startInfo = new ProcessStartInfo(ffmpegPath)
+        long generation;
+        lock (_probeLock)
         {
-            CreateNoWindow = true,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        startInfo.ArgumentList.Add("-version");
+            generation = ++_probeGeneration;
+            StringComparison pathComparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            if (!string.Equals(_ffmpegPath, ffmpegPath, pathComparison))
+            {
+                _ffmpegPath = ffmpegPath;
+                _isFfmpegAvailable = false;
+                _isFfmpegChecked = false;
+                _ffmpegVersionLine = null;
+            }
+        }
 
-        Process? process;
+        ProcessJobObject? process;
         try
         {
-            process = Process.Start(startInfo);
+            process = ProcessJobObject.Start(ffmpegPath, ["-version"]);
         }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or FileNotFoundException)
+        catch (Win32Exception ex) when (ex.NativeErrorCode is 2 or 3)
         {
-            process = null;
+            PublishProbeResult(generation, available: false, versionLine: null, markChecked: true);
+            return;
         }
-
-        if (process is null)
+        catch (Exception ex) when (ex is InvalidOperationException or FileNotFoundException)
         {
-            _isFfmpegAvailable = false;
-            _ffmpegVersionLine = null;
+            PublishProbeResult(generation, available: false, versionLine: null, markChecked: true);
+            return;
+        }
+        catch (Win32Exception)
+        {
+            // Non-missing OS/job startup error: leave availability unlatched rather than reporting FFmpeg as missing.
             return;
         }
 
@@ -79,32 +92,54 @@ public sealed class ClipExportService : IDisposable
             try
             {
                 await process.WaitForExitAsync(linked.Token).ConfigureAwait(false);
-                string stdout = await output.ConfigureAwait(false);
-                await errors.ConfigureAwait(false);
-                _isFfmpegAvailable = process.ExitCode == 0;
-                if (_isFfmpegAvailable)
+                string stdout = await output.WaitAsync(linked.Token).ConfigureAwait(false);
+                await errors.WaitAsync(linked.Token).ConfigureAwait(false);
+                bool available = process.ExitCode == 0;
+                string? versionLine = null;
+                if (available)
                 {
                     int nl = stdout.IndexOfAny(['\r', '\n']);
                     string firstLine = (nl >= 0 ? stdout[..nl] : stdout).Trim();
-                    _ffmpegVersionLine = firstLine.Length > 0 ? firstLine : null;
+                    versionLine = firstLine.Length > 0 ? firstLine : null;
                 }
-                else
-                {
-                    _ffmpegVersionLine = null;
-                }
+                PublishProbeResult(generation, available, versionLine, markChecked: true);
             }
             catch (OperationCanceledException)
             {
-                Kill(process);
+                process.Terminate();
                 try
                 {
                     using var exitCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
                     await process.WaitForExitAsync(exitCts.Token).ConfigureAwait(false);
                 }
                 catch { /* best effort */ }
-                _isFfmpegAvailable = false;
-                _ffmpegVersionLine = null;
+                Task observeOut = ObservePipeAsync(output);
+                Task observeErr = ObservePipeAsync(errors);
+                try
+                {
+                    using var drainCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await Task.WhenAll(observeOut, observeErr).WaitAsync(drainCts.Token).ConfigureAwait(false);
+                }
+                catch { /* best effort */ }
+                PublishProbeResult(generation, available: false, versionLine: null, markChecked: !ct.IsCancellationRequested);
                 if (ct.IsCancellationRequested) throw;
+            }
+        }
+    }
+
+    private void PublishProbeResult(long generation, bool available, string? versionLine, bool markChecked)
+    {
+        lock (_probeLock)
+        {
+            if (_probeGeneration != generation)
+            {
+                return; // Superseded by a newer probe (e.g. path change); do not publish stale state.
+            }
+            _isFfmpegAvailable = available;
+            _ffmpegVersionLine = versionLine;
+            if (markChecked)
+            {
+                _isFfmpegChecked = true;
             }
         }
     }
@@ -126,27 +161,19 @@ public sealed class ClipExportService : IDisposable
         string outputPath = ReserveOutputPath(request);
         string tempPath = outputPath + ".part";
 
-        var startInfo = new ProcessStartInfo(_ffmpegPath)
-        {
-            CreateNoWindow = true,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        foreach (var a in FfmpegArguments.Build(request, tempPath))
-            startInfo.ArgumentList.Add(a);
+        IReadOnlyList<string> fastArgs = FfmpegArguments.Build(request, tempPath);
 
         bool committed = false;
         try
         {
             token.ThrowIfCancellationRequested();
 
-            Process process;
+            ProcessJobObject process;
             try
             {
-                process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start ffmpeg.");
+                process = ProcessJobObject.Start(_ffmpegPath, fastArgs);
             }
-            catch (Win32Exception ex)
+            catch (Win32Exception ex) when (ex.NativeErrorCode is 2 or 3)
             {
                 _isFfmpegAvailable = false;
                 throw new FileNotFoundException($"FFmpeg could not be started from '{_ffmpegPath}'.", _ffmpegPath, ex);
@@ -160,26 +187,31 @@ public sealed class ClipExportService : IDisposable
                 try
                 {
                     await process.WaitForExitAsync(token).ConfigureAwait(false);
+                    await drainOutput.WaitAsync(token).ConfigureAwait(false);
+                    string errors = await stderr.WaitAsync(token).ConfigureAwait(false);
+                    if (process.ExitCode != 0)
+                        throw new InvalidOperationException($"FFmpeg stream copy failed with exit code {process.ExitCode}: {errors}");
                 }
                 catch (OperationCanceledException)
                 {
-                    Kill(process);
-                    // The .part can't be deleted while ffmpeg still holds it open.
+                    process.Terminate();
+                    // The .part can't be deleted while ffmpeg or a descendant still holds it open.
                     try
                     {
                         using var exitCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                         await process.WaitForExitAsync(exitCts.Token).ConfigureAwait(false);
                     }
                     catch { /* best effort */ }
-                    _ = ObservePipeAsync(drainOutput);
-                    _ = ObservePipeAsync(stderr);
+                    Task observeOut = ObservePipeAsync(drainOutput);
+                    Task observeErr = ObservePipeAsync(stderr);
+                    try
+                    {
+                        using var drainCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                        await Task.WhenAll(observeOut, observeErr).WaitAsync(drainCts.Token).ConfigureAwait(false);
+                    }
+                    catch { /* best effort */ }
                     throw;
                 }
-
-                await drainOutput.ConfigureAwait(false);
-                string errors = await stderr.ConfigureAwait(false);
-                if (process.ExitCode != 0)
-                    throw new InvalidOperationException($"FFmpeg stream copy failed with exit code {process.ExitCode}: {errors}");
             }
 
             if (!HasContent(tempPath))
@@ -379,11 +411,6 @@ public sealed class ClipExportService : IDisposable
     private static void ResetReservation(string path)
     {
         try { new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None).Dispose(); } catch { /* best effort */ }
-    }
-
-    private static void Kill(Process process)
-    {
-        try { process.Kill(entireProcessTree: true); } catch { /* already exited */ }
     }
 
     private static async Task ObservePipeAsync(Task task)

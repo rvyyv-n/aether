@@ -608,6 +608,7 @@ public class MpvRenderLoopTests
         private int _reportSwapCount;
         private int _releaseCount;
         private int _acquireCount;
+        private int _tickIdleCount;
         private readonly ConcurrentQueue<string> _events = new();
 
         public TestBackend(DxgiPresenter presenter, TestBackendFactory factory)
@@ -622,6 +623,7 @@ public class MpvRenderLoopTests
         public int ReportSwapCount => Volatile.Read(ref _reportSwapCount);
         public int ReleaseCount => Volatile.Read(ref _releaseCount);
         public int AcquireCount => Volatile.Read(ref _acquireCount);
+        public int TickIdleCount => Volatile.Read(ref _tickIdleCount);
         public ConcurrentQueue<string> Events => _events;
 
         public bool PollFrame() => false;
@@ -652,6 +654,11 @@ public class MpvRenderLoopTests
         public void ReportSwap()
         {
             Interlocked.Increment(ref _reportSwapCount);
+        }
+
+        public void TickIdle(long nowTicks)
+        {
+            Interlocked.Increment(ref _tickIdleCount);
         }
 
         public void Dispose()
@@ -715,6 +722,32 @@ public class MpvRenderLoopTests
         // Even while parked in a 45 ms target-time wait, Stop must wake immediately via _wakeEvent.
         Assert.True(loop.Stop(500));
         Assert.Equal(RenderLoopState.Stopped, loop.State);
+    }
+
+    [Fact]
+    public void PausedIdleLoop_InvokesTickIdleWithoutSpuriousRenders()
+    {
+        var factory = new TestBackendFactory();
+        using var host = new TestRenderLoopHost();
+        using var loop = new MpvRenderLoop(factory, host, new MpvRenderLoopOptions
+        {
+            VSync = false,
+            WaitTimeoutMilliseconds = 25,
+        });
+
+        loop.SetTargetSize(64, 64, 1f, 1f);
+        loop.Start();
+        Assert.True(TestWait.ForCondition(() => loop.State == RenderLoopState.Running && loop.FramesPresented >= 1, 3000));
+
+        TestBackend backend = Assert.Single(factory.Backends);
+        int rendersAtPause = backend.RenderCount;
+
+        // While paused with no new frames or redraws, idle wakes must call TickIdle so offscreen caches release.
+        Assert.True(TestWait.ForCondition(() => backend.TickIdleCount >= 3, 2000),
+            $"Expected TickIdle to run on paused idle wakes, observed count={backend.TickIdleCount}.");
+        Assert.Equal(rendersAtPause, backend.RenderCount);
+
+        Assert.True(loop.Stop(3000));
     }
 
     private sealed class PacedTestBackendFactory : IVideoRenderBackendFactory

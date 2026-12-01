@@ -105,15 +105,20 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
             _pending = new DecodeRequest(path, bucket, Math.Max(0, targetSeconds), version);
             if (_worker is null)
             {
-                _worker = new Thread(WorkerLoop)
-                {
-                    Name = "Aether.ThumbnailDecoder",
-                    IsBackground = true,
-                };
-                _worker.Start();
+                StartWorkerLocked();
             }
             InterruptWorkerLocked();
         }
+    }
+
+    private void StartWorkerLocked()
+    {
+        _worker = new Thread(WorkerLoop)
+        {
+            Name = "Aether.ThumbnailDecoder",
+            IsBackground = true,
+        };
+        _worker.Start();
     }
 
     /// <summary>Aborts any in-flight or queued decode immediately without tearing down the warm headless core.</summary>
@@ -199,26 +204,28 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
                 {
                     if (_disposed)
                     {
-                        break;
+                        return;
                     }
                     reset = _resetRequested;
                     _resetRequested = false;
                     request = _pending;
                     _pending = null;
-
-                    if (reset && request is null)
-                    {
-                        if (ReferenceEquals(_worker, Thread.CurrentThread))
-                        {
-                            _worker = null;
-                        }
-                        break;
-                    }
                 }
 
                 if (reset)
                 {
                     ReleaseEngine();
+                    if (request is null)
+                    {
+                        lock (_gate)
+                        {
+                            if (_disposed || (_pending is null && !_resetRequested))
+                            {
+                                return;
+                            }
+                        }
+                        continue;
+                    }
                 }
 
                 if (request is null)
@@ -231,15 +238,20 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
                     TimeSpan remaining = _idleTimeout - Stopwatch.GetElapsedTime(idleSince);
                     if (remaining <= TimeSpan.Zero)
                     {
+                        bool shouldRelease;
                         lock (_gate)
                         {
-                            if (!_disposed && _pending is null && !_resetRequested)
+                            shouldRelease = _disposed || (_pending is null && !_resetRequested);
+                        }
+                        if (shouldRelease)
+                        {
+                            ReleaseEngine();
+                            lock (_gate)
                             {
-                                if (ReferenceEquals(_worker, Thread.CurrentThread))
+                                if (_disposed || (_pending is null && !_resetRequested))
                                 {
-                                    _worker = null;
+                                    return;
                                 }
-                                break;
                             }
                         }
                         continue;
@@ -252,14 +264,7 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
                 idleSince = 0;
                 if (!EnsureEngine())
                 {
-                    lock (_gate)
-                    {
-                        if (ReferenceEquals(_worker, Thread.CurrentThread))
-                        {
-                            _worker = null;
-                        }
-                    }
-                    break;
+                    return;
                 }
 
                 ProcessRequest(request);
@@ -267,12 +272,18 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
         }
         finally
         {
+            // Keep _worker non-null throughout ReleaseEngine() so concurrent Request() cannot spawn a
+            // second worker touching native handles mid-teardown and Dispose() always joins before freeing signals.
             ReleaseEngine();
             lock (_gate)
             {
                 if (ReferenceEquals(_worker, Thread.CurrentThread))
                 {
                     _worker = null;
+                    if (!_disposed && _pending is not null)
+                    {
+                        StartWorkerLocked();
+                    }
                 }
             }
         }
@@ -564,13 +575,14 @@ public sealed unsafe class LocalThumbnailDecoder : IDisposable
         int outRotate = ParseRotation(mpv.GetPropertyString("video-out-params/rotate")) ?? 0;
         _unappliedRotate = outRotate is 90 or 270 ? outRotate : 0;
 
-        int? dw = ParseDimension(mpv.GetPropertyString("dwidth")) ?? ParseDimension(mpv.GetPropertyString("video-out-params/dw"));
-        int? dh = ParseDimension(mpv.GetPropertyString("dheight")) ?? ParseDimension(mpv.GetPropertyString("video-out-params/dh"));
+        int? dw = ParseDimension(mpv.GetPropertyString("video-out-params/dw")) ?? ParseDimension(mpv.GetPropertyString("dwidth"));
+        int? dh = ParseDimension(mpv.GetPropertyString("video-out-params/dh")) ?? ParseDimension(mpv.GetPropertyString("dheight"));
         if (dw is > 0 && dh is > 0)
         {
-            if (_unappliedRotate is 90 or 270 && dw.Value > dh.Value)
+            if (_unappliedRotate is 90 or 270)
             {
-                // mpv's sw VO reports unrotated video-out-params; swap so FitThumbnailSize targets portrait.
+                // mpv's sw VO reports unrotated video-out-params; swap unconditionally on quarter-turns
+                // so both landscape-to-portrait and portrait-to-landscape clips target the rotated aspect.
                 _sourceWidth = dh.Value;
                 _sourceHeight = dw.Value;
             }

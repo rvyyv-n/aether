@@ -428,6 +428,7 @@ public sealed unsafe class MpvRenderLoop : IDisposable
                     }
                     if (!frame && !force)
                     {
+                        backend.TickIdle(Stopwatch.GetTimestamp());
                         continue;
                     }
                     if (frame)

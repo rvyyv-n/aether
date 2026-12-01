@@ -62,6 +62,39 @@ public sealed class StreamProcessTreeResilienceTests : IDisposable
     }
 
     [Fact]
+    public async Task DefaultProcessRunner_RootExitsEarlyWhileGrandchildInheritsStdout_CancellationKillsGrandchildWithoutHanging()
+    {
+        string pidFile = Path.Combine(_dir, "detached-grandchild.pid");
+        string scriptPath = CreateEarlyExitGrandchildBatchScript(pidFile);
+
+        var runner = new DefaultProcessRunner();
+        var psi = new ProcessStartInfo(scriptPath)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+
+        using var cts = new CancellationTokenSource();
+        Task<ProcessRunResult> runTask = runner.RunAsync(psi, cts.Token);
+
+        int childPid = await WaitForPidFileAsync(pidFile, timeoutMs: 8000);
+        _spawnedChildPids.Add(childPid);
+        Assert.True(IsProcessAlive(childPid), "Grandchild inheriting stdout should be running.");
+
+        // Give the root .cmd time to exit while the grandchild keeps stdout open.
+        await Task.Delay(250);
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => runTask.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        bool childExited = TestWait.ForCondition(() => !IsProcessAlive(childPid), timeoutMs: 5000);
+        Assert.True(childExited, $"Orphan grandchild {childPid} survived cancellation after root exited early.");
+    }
+
+    [Fact]
     public async Task DefaultProcessRunner_Timeout_KillsEntireProcessTree_WithZeroOrphans()
     {
         string pidFile = Path.Combine(_dir, "child-timeout.pid");
@@ -127,6 +160,22 @@ public sealed class StreamProcessTreeResilienceTests : IDisposable
         string cmdPath = Path.Combine(_dir, Path.GetFileNameWithoutExtension(pidFile) + ".cmd");
         File.WriteAllText(cmdPath,
             $"@echo off\r\npowershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{psScript}\"\r\n");
+        return cmdPath;
+    }
+
+    /// <summary>
+    /// Creates a .cmd wrapper that spawns a grandchild inheriting stdout/stderr and exits immediately,
+    /// verifying Job Object ownership + cancellable pipe drains prevent cancellation hangs and orphan leaks.
+    /// </summary>
+    private string CreateEarlyExitGrandchildBatchScript(string pidFile)
+    {
+        string psScript = Path.Combine(_dir, Path.GetFileNameWithoutExtension(pidFile) + ".ps1");
+        File.WriteAllText(psScript,
+            $"[IO.File]::WriteAllText('{pidFile.Replace("'", "''")}', $PID.ToString()); Write-Output 'started'; Start-Sleep -Seconds 60");
+
+        string cmdPath = Path.Combine(_dir, Path.GetFileNameWithoutExtension(pidFile) + ".cmd");
+        File.WriteAllText(cmdPath,
+            $"@echo off\r\nstart \"\" /b powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{psScript}\"\r\nexit /b 0\r\n");
         return cmdPath;
     }
 

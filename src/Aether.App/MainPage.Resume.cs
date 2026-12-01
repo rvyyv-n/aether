@@ -33,7 +33,11 @@ public sealed partial class MainPage
         _toasts?.Show("resume-offer", AppStrings.Format("Toast_ResumedAt", Timecode.FormatClock(position, duration)), ToastTone.Neutral,
             AppStrings.Get("Toast_StartOver"), () =>
             {
-                _ = Task.Run(() => App.Resume.Remove(key));
+                _ = Task.Run(async () =>
+                {
+                    await App.EnsureResumeLoadedAsync().ConfigureAwait(false);
+                    App.Resume.Remove(key);
+                });
                 UserSeekToChapter(0);
             });
     }

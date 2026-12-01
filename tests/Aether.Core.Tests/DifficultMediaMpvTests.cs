@@ -98,6 +98,49 @@ public sealed class DifficultMediaMpvTests : IDisposable
     }
 
     [MpvFact]
+    public async Task RotatedLandscapeFromPortraitEncodedClips_90And270Degrees_ProduceLandscapeThumbnails()
+    {
+        if (!NativeTestEnvironment.IsFfmpegAvailable(out string? ffmpeg))
+        {
+            return;
+        }
+
+        // Portrait-encoded 360x640 base clip rotated 90°/270° must display and thumbnail as landscape (640x360).
+        string baseClip = Path.Combine(_dir, "portrait-coded-base.mp4");
+        RunFfmpeg(ffmpeg!,
+            "-v", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=360x640:rate=30:duration=3",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+            "-c:v", "libx264", "-preset", "ultrafast", "-g", "15", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-shortest",
+            baseClip);
+
+        foreach (int rotationDegrees in new[] { 90, 270 })
+        {
+            string clip = Path.Combine(_dir, $"portrait-coded-rot-{rotationDegrees}.mp4");
+            RunFfmpeg(ffmpeg!,
+                "-v", "error", "-y",
+                "-display_rotation", rotationDegrees.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "-i", baseClip,
+                "-c", "copy",
+                clip);
+
+            var thumbTcs = new TaskCompletionSource<ThumbnailFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using (var decoder = new LocalThumbnailDecoder((_, _, frame) => thumbTcs.TrySetResult(frame)))
+            {
+                decoder.Request(clip, bucket: 0, targetSeconds: 0.5);
+                ThumbnailFrame thumb = await thumbTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.True(thumb.Width > thumb.Height,
+                    $"Expected landscape thumbnail for portrait-encoded {rotationDegrees}° clip, got {thumb.Width}x{thumb.Height}.");
+                Assert.Equal(thumb.Width * thumb.Height * 4, thumb.BgraPixels.Length);
+                Assert.Equal(0xFF, thumb.BgraPixels[3]);
+            }
+        }
+
+        Assert.True(MpvContext.WaitForDestroyedCores(5000));
+    }
+
+    [MpvFact]
     public void VariableFrameRateClip_PlaysAndSeeksCleanly()
     {
         if (!NativeTestEnvironment.IsFfmpegAvailable(out string? ffmpeg))

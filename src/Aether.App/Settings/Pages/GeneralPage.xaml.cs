@@ -41,20 +41,28 @@ public sealed partial class GeneralPage : Page
         ClearResumeButton.Content = AppStrings.Get("Settings_ClearResume_Button");
         AutomationProperties.SetName(ClearRecentsButton, ClearRecentsRow.Header);
         AutomationProperties.SetName(ClearResumeButton, ClearResumeRow.Header);
-        ClearRecentsButton.Click += (_, _) => _ = Task.Run(App.Recents.Clear);
+        ClearRecentsButton.Click += (_, _) => _ = Task.Run(async () =>
+        {
+            await App.EnsureRecentsLoadedAsync().ConfigureAwait(false);
+            App.Recents.Clear();
+        });
         ClearResumeButton.Click += (_, _) =>
         {
-            _ = Task.Run(App.Resume.Clear).ContinueWith(_ => DispatcherQueue.TryEnqueue(RefreshHistory), TaskScheduler.Default);
+            _ = Task.Run(async () =>
+            {
+                await App.EnsureResumeLoadedAsync().ConfigureAwait(false);
+                App.Resume.Clear();
+            }).ContinueWith(_ => DispatcherQueue.TryEnqueue(RefreshHistory), TaskScheduler.Default);
         };
 
         Loaded += (_, _) =>
         {
-            App.EnsureRecentsLoaded();
-            _ = Task.Run(App.EnsureResumeLoadedSync);
             App.Recents.Changed -= OnRecentsChanged;
             App.Recents.Changed += OnRecentsChanged;
             App.Resume.Changed -= OnRecentsChanged;
             App.Resume.Changed += OnRecentsChanged;
+            _ = App.EnsureRecentsLoadedAsync();
+            _ = App.EnsureResumeLoadedAsync();
             RefreshHistory();
         };
         Unloaded += (_, _) =>

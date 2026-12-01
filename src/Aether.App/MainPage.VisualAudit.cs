@@ -123,6 +123,8 @@ public sealed partial class MainPage
 
     private async Task SeedAuditRecentsCountAsync(string? videoPath, int count)
     {
+        App.EnsureRecentsLoaded();
+        App.EnsureResumeLoaded();
         App.Recents.Clear();
         DateTimeOffset now = DateTimeOffset.Now;
 
@@ -342,6 +344,7 @@ public sealed partial class MainPage
         await ConfigureWindowThemeLookAsync(window, 1280, 720, ThemeModes.Dark, LookModes.Aether);
 
         // Seed 2 clips so the Clips chip & drawer states (including Show all in folder) are visibly exercised.
+        App.EnsureClipsLoaded();
         DateTimeOffset now = DateTimeOffset.Now;
         App.Clips.Add(new SavedClip(options.VideoPath!, 4_820_000, 5.4, now - TimeSpan.FromMinutes(4), "Nvenc"));
         App.Clips.Add(new SavedClip(@"C:\Videos\Missing_Audit_Clip_Sample.mp4", 2_140_000, 3.2, now - TimeSpan.FromMinutes(18)));

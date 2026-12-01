@@ -76,7 +76,12 @@ function Get-WarmMedian([double[]]$values) {
     if (-not $values -or $values.Count -eq 0) { return $null }
     $warm = if ($values.Count -gt 1) { @($values | Select-Object -Skip 1) } else { $values }
     $sorted = @($warm | Sort-Object)
-    return $sorted[[int][Math]::Floor(($sorted.Count - 1) / 2)]
+    $count = $sorted.Count
+    $mid = [int][Math]::Floor($count / 2)
+    if (($count % 2) -eq 1) {
+        return $sorted[$mid]
+    }
+    return ($sorted[$mid - 1] + $sorted[$mid]) / 2.0
 }
 
 function Format-Val($value, [string]$fmt = 'F1', [string]$suffix = '') {

@@ -109,6 +109,36 @@ public sealed class ClipExportProcessTreeTests : IDisposable
         Assert.True(WaitForProcessExit(childPid, 5000), $"Orphan grandchild process {childPid} survived PreWarmAsync cancellation.");
     }
 
+    [Fact]
+    public async Task SystemProcessRunner_RootExitsEarlyWhileGrandchildInheritsStdout_CancellationKillsGrandchildWithoutHanging()
+    {
+        string pidFile = Path.Combine(_dir, "detached-clip-grandchild.pid");
+        string psScript = Path.Combine(_dir, "detached-clip-grandchild.ps1");
+        File.WriteAllText(psScript,
+            $"[IO.File]::WriteAllText('{pidFile.Replace("'", "''")}', $PID.ToString()); Write-Output 'started'; Start-Sleep -Seconds 60");
+
+        string cmdPath = Path.Combine(_dir, "detached-clip-grandchild.cmd");
+        File.WriteAllText(cmdPath,
+            $"@echo off\r\nstart \"\" /b powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{psScript}\"\r\nexit /b 0\r\n");
+
+        var runner = new SystemProcessRunner();
+        using var cts = new CancellationTokenSource();
+        Task<ProcessOutcome> runTask = runner.RunAsync(cmdPath, [], stdoutConsumer: null, cts.Token);
+
+        int childPid = await WaitForPidFileAsync(pidFile, timeoutMs: 8000);
+        _spawnedChildPids.Add(childPid);
+        Assert.True(IsProcessAlive(childPid), "Grandchild inheriting stdout should be running.");
+
+        await Task.Delay(250);
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => runTask.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.True(WaitForProcessExit(childPid, 5000),
+            $"Orphan grandchild process {childPid} survived SystemProcessRunner cancellation after root exited early.");
+    }
+
     private string CreateChildTreeExportScript(string pidFile, string outDir)
     {
         Directory.CreateDirectory(outDir);

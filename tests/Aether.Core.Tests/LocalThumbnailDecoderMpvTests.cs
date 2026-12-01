@@ -210,6 +210,62 @@ public sealed class LocalThumbnailDecoderMpvTests : IDisposable
         Assert.Equal(blocksBefore, MpvRenderParamBlock.LiveBlocks);
     }
 
+    [MpvFact]
+    public async Task Decoder_ConcurrentRequestResetIdleTeardownAndDispose_NoRacesOrNativeLeaks()
+    {
+        if (!NativeTestEnvironment.IsFfmpegAvailable(out string? ffmpeg))
+        {
+            return;
+        }
+
+        string clip = CreateSampleClip(ffmpeg!);
+        long blocksBefore = MpvRenderParamBlock.LiveBlocks;
+        int decodedCount = 0;
+
+        for (int round = 0; round < 3; round++)
+        {
+            using var decoder = new LocalThumbnailDecoder(
+                (_, _, _) => Interlocked.Increment(ref decodedCount),
+                cacheCapacity: 4,
+                idleTimeout: TimeSpan.FromMilliseconds(35));
+
+            var workers = new Task[3];
+            for (int t = 0; t < workers.Length; t++)
+            {
+                int workerId = t;
+                workers[t] = Task.Run(() =>
+                {
+                    for (int i = 0; i < 20; i++)
+                    {
+                        int bucket = (round * 100) + (workerId * 30) + i;
+                        decoder.Request(clip, bucket, (i % 4) * 0.8 + 0.1);
+                        if (i % 4 == 0)
+                        {
+                            Thread.Sleep(40); // collide with idle timeout teardown
+                        }
+                        if (i % 3 == 0)
+                        {
+                            decoder.Reset();
+                        }
+                        else if (i % 5 == 0)
+                        {
+                            decoder.CancelPending();
+                        }
+                    }
+                });
+            }
+
+            await Task.WhenAll(workers);
+            // Request immediately followed by Dispose() to exercise concurrent teardown + Dispose().
+            decoder.Request(clip, bucket: 900 + round, targetSeconds: 1.0);
+            decoder.Reset();
+            decoder.Request(clip, bucket: 950 + round, targetSeconds: 2.0);
+        }
+
+        Assert.True(MpvContext.WaitForDestroyedCores(5000));
+        Assert.Equal(blocksBefore, MpvRenderParamBlock.LiveBlocks);
+    }
+
     private static bool HasEncoder(string ffmpeg, string encoderName)
     {
         var psi = new ProcessStartInfo(ffmpeg)

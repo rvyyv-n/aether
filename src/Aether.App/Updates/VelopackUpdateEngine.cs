@@ -17,11 +17,14 @@ internal sealed class VelopackUpdateEngine : IUpdateEngine
 
     public VelopackUpdateEngine()
     {
-        // Program.Main only runs VelopackApp hooks eagerly for --veloapp-* / --squirrel-* arguments so normal cold
-        // start avoids loading Velopack.dll; initialize the locator lazily here on first update/About access.
+        // Portable/dev builds skip VelopackApp.Run() in Program.Main to avoid loading Velopack.dll on startup.
+        // Never auto-apply updates during lazy runtime initialization so playback is never terminated mid-session.
         if (!VelopackLocator.IsCurrentSet)
         {
-            VelopackApp.Build().SetArgs([]).Run();
+            VelopackApp.Build()
+                .SetAutoApplyOnStartup(false)
+                .SetArgs([])
+                .Run();
         }
         // Pre-releases are included so beta testers move from one beta to the next (ADR-0021); revisit once 1.0 is out.
         _manager = new UpdateManager(new GithubSource(UpdateFeed.RepositoryUrl, null, prerelease: true));

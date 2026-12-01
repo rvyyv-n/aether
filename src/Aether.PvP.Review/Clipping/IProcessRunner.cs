@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Diagnostics;
 
 namespace Aether.PvP.Review.Clipping;
 
@@ -25,24 +24,14 @@ public sealed class SystemProcessRunner : IProcessRunner
         Func<TextReader, Task>? stdoutConsumer,
         CancellationToken ct)
     {
-        var startInfo = new ProcessStartInfo(fileName)
-        {
-            CreateNoWindow = true,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        foreach (var a in arguments)
-            startInfo.ArgumentList.Add(a);
-
         ct.ThrowIfCancellationRequested();
 
-        Process process;
+        ProcessJobObject process;
         try
         {
-            process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start ffmpeg.");
+            process = ProcessJobObject.Start(fileName, arguments);
         }
-        catch (Win32Exception ex)
+        catch (Win32Exception ex) when (ex.NativeErrorCode is 2 or 3)
         {
             throw new FileNotFoundException($"FFmpeg could not be started from '{fileName}'.", fileName, ex);
         }
@@ -56,24 +45,30 @@ public sealed class SystemProcessRunner : IProcessRunner
             try
             {
                 await process.WaitForExitAsync(ct).ConfigureAwait(false);
+                await stdout.WaitAsync(ct).ConfigureAwait(false);
+                string errors = await stderr.WaitAsync(ct).ConfigureAwait(false);
+                return new ProcessOutcome(process.ExitCode, errors);
             }
             catch (OperationCanceledException)
             {
-                try { process.Kill(entireProcessTree: true); } catch { /* already exited */ }
-                // The .part can't be deleted while ffmpeg still holds it open.
+                process.Terminate();
+                // The .part can't be deleted while ffmpeg or a descendant still holds it open.
                 try
                 {
                     using var exitCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                     await process.WaitForExitAsync(exitCts.Token).ConfigureAwait(false);
                 }
                 catch { /* best effort */ }
-                _ = ObserveAsync(stdout);
-                _ = ObserveAsync(stderr);
+                Task observeOut = ObserveAsync(stdout);
+                Task observeErr = ObserveAsync(stderr);
+                try
+                {
+                    using var drainCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await Task.WhenAll(observeOut, observeErr).WaitAsync(drainCts.Token).ConfigureAwait(false);
+                }
+                catch { /* best effort */ }
                 throw;
             }
-
-            await stdout.ConfigureAwait(false);
-            return new ProcessOutcome(process.ExitCode, await stderr.ConfigureAwait(false));
         }
     }
 

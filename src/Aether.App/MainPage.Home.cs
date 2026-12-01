@@ -45,7 +45,7 @@ public sealed partial class MainPage
         ClearRecentsButton.Content = AppStrings.Get("EmptyState_ClearList");
     }
 
-    private void EnsureRecentsSubscribedAndLoaded()
+    private async void EnsureRecentsSubscribedAndLoaded()
     {
         if (!_recentsSubscribed)
         {
@@ -53,10 +53,18 @@ public sealed partial class MainPage
             App.Recents.Changed += OnRecentsChanged;
             App.Resume.Changed += OnResumeChanged;
         }
-        App.EnsureRecentsLoaded();
+        await App.EnsureRecentsLoadedAsync();
+        if (!_isLoaded)
+        {
+            return;
+        }
         if (App.Recents.Items.Count > 0)
         {
-            RefreshRecents();
+            await App.EnsureResumeLoadedAsync();
+            if (_isLoaded && !HasVideo)
+            {
+                RefreshRecents();
+            }
         }
     }
 
@@ -265,11 +273,20 @@ public sealed partial class MainPage
         if (sender is RecentRow row)
         {
             string location = row.Item.Location;
-            _ = Task.Run(() => App.Recents.Remove(location));
+            _ = Task.Run(async () =>
+            {
+                await App.EnsureRecentsLoadedAsync().ConfigureAwait(false);
+                App.Recents.Remove(location);
+            });
         }
     }
 
-    private void OnClearRecentsClick(object sender, RoutedEventArgs e) => _ = Task.Run(App.Recents.Clear);
+    private void OnClearRecentsClick(object sender, RoutedEventArgs e) =>
+        _ = Task.Run(async () =>
+        {
+            await App.EnsureRecentsLoadedAsync().ConfigureAwait(false);
+            App.Recents.Clear();
+        });
 
     private void RenderHome(PlayerViewModel? vm)
     {

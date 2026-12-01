@@ -27,6 +27,12 @@ public interface IVideoRenderBackend : IDisposable
     /// <summary>Called right after a successful Present.</summary>
     void ReportSwap();
 
+    /// <summary>
+    /// Called on idle render-loop wakes (when no frame is rendered) so backends can release temporary
+    /// offscreen caches while playback is paused. Must not allocate.
+    /// </summary>
+    void TickIdle(long nowTicks) { }
+
     /// <summary>Average backdrop blur pass CPU duration in milliseconds, or -1 when unused.</summary>
     double AverageBlurPassMilliseconds => -1;
 

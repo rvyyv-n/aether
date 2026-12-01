@@ -302,8 +302,9 @@ public sealed partial class MainPage
                 link, displayName, resolved.HttpHeaders, resolved.AudioUrl, resolved.Chapters, resolved.Subtitles,
                 qualities, QualityOptions.Resolve(savedQuality, qualities), resolved.IsLive, resolved.Storyboards));
 
-            _ = Task.Run(async () =>
+            _recentInsertTask = Task.Run(async () =>
             {
+                await App.EnsureRecentsLoadedAsync().ConfigureAwait(false);
                 App.Recents.Add(link, displayName, DateTimeOffset.Now);
                 if (resolved.DurationSeconds is { } dur && dur > 0)
                 {

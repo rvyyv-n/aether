@@ -51,7 +51,8 @@ public sealed partial class MainPage
         }
 
         App.EnsurePlayerStylesLoaded();
-        App.EnsureClipsLoaded();
+        _ = App.EnsureClipsLoadedAsync();
+        _ = App.EnsureRecentsLoadedAsync();
 
         var resources = Application.Current.Resources;
         var itemStyle = (Style)resources["AetherMenuItemStyle"];
@@ -220,12 +221,14 @@ public sealed partial class MainPage
     private void RefreshContextMenu()
     {
         EnsureContextMenu();
+        App.EnsureRecentsLoaded();
+        App.EnsureClipsLoaded();
         IReadOnlyList<RecentItem> recents = App.Recents.Items;
         var state = new ContextMenuState(
             EngineReady: IsEngineAvailable,
             HasVideo: HasVideo,
             RecentCount: recents.Count,
-            ClipCount: App.IsClipsCreated ? App.Clips.Items.Count : 0,
+            ClipCount: App.Clips.Items.Count,
             HasWindow: _host is not null,
             ChapterCount: _chapters.Count);
         _ctxOpenFile!.IsEnabled = state.OpenFile;

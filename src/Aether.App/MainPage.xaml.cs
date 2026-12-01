@@ -41,6 +41,7 @@ public sealed partial class MainPage : Page
     private string? _currentPath;
     private string? _pendingOpen; // a file from the command line, opened once the engine and video output are up
     private PendingOpenRequest? _pendingOpenRequest;
+    private Task _recentInsertTask = Task.CompletedTask;
     private bool _durationRecorded;
     private bool _settingsShown;
     private string? _lastPositionText;
@@ -570,8 +571,9 @@ public sealed partial class MainPage : Page
             return;
         }
         _pendingOpenRequest = null;
-        App.EnsureResumeLoadedSync();
-        App.EnsureClipsLoaded();
+        App.EnsureResumeLoaded();
+        _ = App.EnsureRecentsLoadedAsync();
+        _ = App.EnsureClipsLoadedAsync();
         EnsureClipsSubscribed();
         EndTour(); // the user has gone on to watch something
         SaveResumePosition(background: true);
@@ -623,7 +625,11 @@ public sealed partial class MainPage : Page
         if (link is null)
         {
             string name = Path.GetFileName(path);
-            _ = Task.Run(() => App.Recents.Add(path, name, DateTimeOffset.Now));
+            _recentInsertTask = Task.Run(async () =>
+            {
+                await App.EnsureRecentsLoadedAsync().ConfigureAwait(false);
+                App.Recents.Add(path, name, DateTimeOffset.Now);
+            });
         }
         Render();
     }
@@ -640,10 +646,15 @@ public sealed partial class MainPage : Page
         DateTimeOffset now = DateTimeOffset.Now;
         if (background)
         {
-            _ = Task.Run(() => App.Resume.Save(path, position, duration, now));
+            _ = Task.Run(async () =>
+            {
+                await App.EnsureResumeLoadedAsync().ConfigureAwait(false);
+                App.Resume.Save(path, position, duration, now);
+            });
         }
         else
         {
+            App.EnsureResumeLoaded();
             App.Resume.Save(path, position, duration, now); // on close: a queued write could be lost with the process
         }
     }
@@ -734,16 +745,22 @@ public sealed partial class MainPage : Page
         }
     }
 
-    /// <summary>The recents row shows the length once the file has loaded; once per opened file.</summary>
+    /// <summary>The recents row shows the length once the file or stream has loaded; once per opened item.</summary>
     private void RecordDuration(PlayerViewModel vm)
     {
-        if (_durationRecorded || !HasVideo || vm.Duration <= 0 || _currentPath is not { } path)
+        if (_durationRecorded || !HasVideo || vm.Duration <= 0 || (_currentWebLink ?? _currentPath) is not { } location)
         {
             return;
         }
         _durationRecorded = true;
         double duration = vm.Duration;
-        _ = Task.Run(() => App.Recents.SetDuration(path, duration));
+        Task recentInsert = _recentInsertTask;
+        _ = Task.Run(async () =>
+        {
+            await recentInsert.ConfigureAwait(false);
+            await App.EnsureRecentsLoadedAsync().ConfigureAwait(false);
+            App.Recents.SetDuration(location, duration);
+        });
     }
 
     /// <summary>Position and duration text and the seek bar. Both times change shape together from an hour.</summary>

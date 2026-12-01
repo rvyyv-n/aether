@@ -27,7 +27,24 @@ public static class MediaPaths
             return path;
         }
 
-        string normalized = path.Replace('/', '\\');
+        // Win32 disables path normalization when \\?\ is present, so canonicalize '.', '..', and slashes first.
+        string normalized;
+        try
+        {
+            normalized = Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return path;
+        }
+
+        if (normalized.Length < ExtendedPathThreshold
+            || normalized.StartsWith(ExtendedPrefix, StringComparison.Ordinal)
+            || normalized.StartsWith(@"\\.\", StringComparison.Ordinal))
+        {
+            return normalized;
+        }
+
         if (normalized.StartsWith(@"\\", StringComparison.Ordinal))
         {
             return string.Concat(ExtendedUncPrefix, normalized.AsSpan(2));
