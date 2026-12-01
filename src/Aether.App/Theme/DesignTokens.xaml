@@ -41,6 +41,9 @@
             <!--  Text field: white 2 px focus edge  -->
             <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#FFFFFFFF" />
             <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="#33FFFFFF" />
+            <!--  Keyboard focus rings: crisp high-contrast white/dark halo before XamlControlsResources loads  -->
+            <SolidColorBrush x:Key="FocusVisualPrimaryBrush" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="FocusVisualSecondaryBrush" Color="#B3000000" />
             <!--  Progress: white value on a 12% track  -->
             <SolidColorBrush x:Key="ProgressBarForeground" Color="#FFFFFFFF" />
             <SolidColorBrush x:Key="ProgressBarBackground" Color="#1FFFFFFF" />
@@ -50,23 +53,23 @@
             <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#0AFFFFFF" />
             <SolidColorBrush x:Key="ToggleMenuFlyoutItemBackgroundPointerOver" Color="#0FFFFFFF" />
             <SolidColorBrush x:Key="ToggleMenuFlyoutItemBackgroundPressed" Color="#0AFFFFFF" />
-            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForeground" Color="#9EFFFFFF" />
-            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver" Color="#9EFFFFFF" />
-            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPressed" Color="#9EFFFFFF" />
+            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForeground" Color="#D9FFFFFF" />
+            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver" Color="#D9FFFFFF" />
+            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPressed" Color="#D9FFFFFF" />
             <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundDisabled" Color="#5CFFFFFF" />
 
             <!--  Colour roles  -->
             <Color x:Key="AetherTextPrimaryColor">#FFFFFFFF</Color>
-            <Color x:Key="AetherTextSecondaryColor">#9EFFFFFF</Color>
+            <Color x:Key="AetherTextSecondaryColor">#D9FFFFFF</Color>
             <Color x:Key="AetherTextTertiaryColor">#73FFFFFF</Color>
             <Color x:Key="AetherTextDisabledColor">#5CFFFFFF</Color>
             <Color x:Key="AetherSurfaceGlassColor">#B8161920</Color>
-            <Color x:Key="AetherSurfaceOsdColor">#9E0E1014</Color>
+            <Color x:Key="AetherSurfaceOsdColor">#BF0E1014</Color>
             <Color x:Key="AetherSurfaceLetterboxColor">#FF000000</Color>
             <Color x:Key="AetherSurfaceScrimColor">#4D000000</Color>
             <Color x:Key="AetherSurfaceDialogColor">#D914171D</Color>
             <Color x:Key="AetherSurfaceDialogFallbackColor">#F514171D</Color>
-            <Color x:Key="AetherSurfaceMenuColor">#9E0E1014</Color>
+            <Color x:Key="AetherSurfaceMenuColor">#BF0E1014</Color>
             <Color x:Key="AetherSurfaceMenuFallbackColor">#FF14171D</Color>
             <Color x:Key="AetherStrokeMenuColor">#17FFFFFF</Color>
             <Color x:Key="AetherSurfaceTopScrimColor">#80000000</Color>
@@ -104,19 +107,19 @@
             <Color x:Key="AetherStatusNeutralColor">#80FFFFFF</Color>
 
             <SolidColorBrush x:Key="AetherTextPrimaryBrush" Color="#FFFFFFFF" />
-            <SolidColorBrush x:Key="AetherTextSecondaryBrush" Color="#9EFFFFFF" />
+            <SolidColorBrush x:Key="AetherTextSecondaryBrush" Color="#D9FFFFFF" />
             <SolidColorBrush x:Key="AetherTextTertiaryBrush" Color="#73FFFFFF" />
             <SolidColorBrush x:Key="AetherTextDisabledBrush" Color="#5CFFFFFF" />
             <SolidColorBrush x:Key="AetherSurfaceGlassBrush" Color="#B8161920" />
-            <SolidColorBrush x:Key="AetherSurfaceOsdBrush" Color="#9E0E1014" />
+            <SolidColorBrush x:Key="AetherSurfaceOsdBrush" Color="#BF0E1014" />
             <SolidColorBrush x:Key="AetherSurfaceLetterboxBrush" Color="#FF000000" />
             <SolidColorBrush x:Key="AetherSurfaceScrimBrush" Color="#4D000000" />
             <SolidColorBrush x:Key="AetherSurfaceDialogBrush" Color="#D914171D" />
             <SolidColorBrush x:Key="AetherSurfaceDialogFallbackBrush" Color="#F514171D" />
-            <SolidColorBrush x:Key="AetherSurfaceMenuBrush" Color="#9E0E1014" />
+            <SolidColorBrush x:Key="AetherSurfaceMenuBrush" Color="#BF0E1014" />
             <SolidColorBrush x:Key="AetherSurfaceMenuFallbackBrush" Color="#FF14171D" />
             <SolidColorBrush x:Key="AetherStrokeMenuBrush" Color="#17FFFFFF" />
-            <SolidColorBrush x:Key="AetherSurfaceBarBrush" Color="#9E0E1014" />
+            <SolidColorBrush x:Key="AetherSurfaceBarBrush" Color="#BF0E1014" />
             <SolidColorBrush x:Key="AetherStrokeBarBrush" Color="#17FFFFFF" />
             <SolidColorBrush x:Key="AetherSurfaceTopScrimBrush" Color="#80000000" />
             <SolidColorBrush x:Key="AetherSurfaceOverlayStrongBrush" Color="#F514171D" />
@@ -179,6 +182,8 @@
             <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#E6FFFFFF" />
             <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#FFFFFFFF" />
             <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="#33FFFFFF" />
+            <SolidColorBrush x:Key="FocusVisualPrimaryBrush" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="FocusVisualSecondaryBrush" Color="#B3000000" />
             <SolidColorBrush x:Key="ProgressBarForeground" Color="#FFFFFFFF" />
             <SolidColorBrush x:Key="ProgressBarBackground" Color="#1FFFFFFF" />
             <SolidColorBrush x:Key="ProgressRingForegroundThemeBrush" Color="#FFFFFFFF" />
@@ -186,23 +191,23 @@
             <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#0AFFFFFF" />
             <SolidColorBrush x:Key="ToggleMenuFlyoutItemBackgroundPointerOver" Color="#0FFFFFFF" />
             <SolidColorBrush x:Key="ToggleMenuFlyoutItemBackgroundPressed" Color="#0AFFFFFF" />
-            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForeground" Color="#9EFFFFFF" />
-            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver" Color="#9EFFFFFF" />
-            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPressed" Color="#9EFFFFFF" />
+            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForeground" Color="#D9FFFFFF" />
+            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver" Color="#D9FFFFFF" />
+            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPressed" Color="#D9FFFFFF" />
             <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundDisabled" Color="#5CFFFFFF" />
 
             <!--  Colour roles (Dark)  -->
             <Color x:Key="AetherTextPrimaryColor">#FFFFFFFF</Color>
-            <Color x:Key="AetherTextSecondaryColor">#9EFFFFFF</Color>
+            <Color x:Key="AetherTextSecondaryColor">#D9FFFFFF</Color>
             <Color x:Key="AetherTextTertiaryColor">#73FFFFFF</Color>
             <Color x:Key="AetherTextDisabledColor">#5CFFFFFF</Color>
             <Color x:Key="AetherSurfaceGlassColor">#B8161920</Color>
-            <Color x:Key="AetherSurfaceOsdColor">#9E0E1014</Color>
+            <Color x:Key="AetherSurfaceOsdColor">#BF0E1014</Color>
             <Color x:Key="AetherSurfaceLetterboxColor">#FF000000</Color>
             <Color x:Key="AetherSurfaceScrimColor">#4D000000</Color>
             <Color x:Key="AetherSurfaceDialogColor">#D914171D</Color>
             <Color x:Key="AetherSurfaceDialogFallbackColor">#F514171D</Color>
-            <Color x:Key="AetherSurfaceMenuColor">#9E0E1014</Color>
+            <Color x:Key="AetherSurfaceMenuColor">#BF0E1014</Color>
             <Color x:Key="AetherSurfaceMenuFallbackColor">#FF14171D</Color>
             <Color x:Key="AetherStrokeMenuColor">#17FFFFFF</Color>
             <Color x:Key="AetherSurfaceTopScrimColor">#80000000</Color>
@@ -240,19 +245,19 @@
             <Color x:Key="AetherStatusNeutralColor">#80FFFFFF</Color>
 
             <SolidColorBrush x:Key="AetherTextPrimaryBrush" Color="#FFFFFFFF" />
-            <SolidColorBrush x:Key="AetherTextSecondaryBrush" Color="#9EFFFFFF" />
+            <SolidColorBrush x:Key="AetherTextSecondaryBrush" Color="#D9FFFFFF" />
             <SolidColorBrush x:Key="AetherTextTertiaryBrush" Color="#73FFFFFF" />
             <SolidColorBrush x:Key="AetherTextDisabledBrush" Color="#5CFFFFFF" />
             <SolidColorBrush x:Key="AetherSurfaceGlassBrush" Color="#B8161920" />
-            <SolidColorBrush x:Key="AetherSurfaceOsdBrush" Color="#9E0E1014" />
+            <SolidColorBrush x:Key="AetherSurfaceOsdBrush" Color="#BF0E1014" />
             <SolidColorBrush x:Key="AetherSurfaceLetterboxBrush" Color="#FF000000" />
             <SolidColorBrush x:Key="AetherSurfaceScrimBrush" Color="#4D000000" />
             <SolidColorBrush x:Key="AetherSurfaceDialogBrush" Color="#D914171D" />
             <SolidColorBrush x:Key="AetherSurfaceDialogFallbackBrush" Color="#F514171D" />
-            <SolidColorBrush x:Key="AetherSurfaceMenuBrush" Color="#9E0E1014" />
+            <SolidColorBrush x:Key="AetherSurfaceMenuBrush" Color="#BF0E1014" />
             <SolidColorBrush x:Key="AetherSurfaceMenuFallbackBrush" Color="#FF14171D" />
             <SolidColorBrush x:Key="AetherStrokeMenuBrush" Color="#17FFFFFF" />
-            <SolidColorBrush x:Key="AetherSurfaceBarBrush" Color="#9E0E1014" />
+            <SolidColorBrush x:Key="AetherSurfaceBarBrush" Color="#BF0E1014" />
             <SolidColorBrush x:Key="AetherStrokeBarBrush" Color="#17FFFFFF" />
             <SolidColorBrush x:Key="AetherSurfaceTopScrimBrush" Color="#80000000" />
             <SolidColorBrush x:Key="AetherSurfaceOverlayStrongBrush" Color="#F514171D" />
@@ -315,6 +320,8 @@
             <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#CC0E1014" />
             <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#FF0E1014" />
             <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="#33000000" />
+            <SolidColorBrush x:Key="FocusVisualPrimaryBrush" Color="#FF0E1014" />
+            <SolidColorBrush x:Key="FocusVisualSecondaryBrush" Color="#CCFFFFFF" />
             <SolidColorBrush x:Key="ProgressBarForeground" Color="#FF0E1014" />
             <SolidColorBrush x:Key="ProgressBarBackground" Color="#1F000000" />
             <SolidColorBrush x:Key="ProgressRingForegroundThemeBrush" Color="#FF0E1014" />
@@ -322,18 +329,18 @@
             <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#0A000000" />
             <SolidColorBrush x:Key="ToggleMenuFlyoutItemBackgroundPointerOver" Color="#0F000000" />
             <SolidColorBrush x:Key="ToggleMenuFlyoutItemBackgroundPressed" Color="#0A000000" />
-            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForeground" Color="#9E0E1014" />
-            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver" Color="#9E0E1014" />
-            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPressed" Color="#9E0E1014" />
+            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForeground" Color="#B80E1014" />
+            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver" Color="#B80E1014" />
+            <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundPressed" Color="#B80E1014" />
             <SolidColorBrush x:Key="MenuFlyoutItemKeyboardAcceleratorTextForegroundDisabled" Color="#5C0E1014" />
 
             <!--  Colour roles (Light)  -->
             <Color x:Key="AetherTextPrimaryColor">#FF0E1014</Color>
-            <Color x:Key="AetherTextSecondaryColor">#9E0E1014</Color>
+            <Color x:Key="AetherTextSecondaryColor">#B80E1014</Color>
             <Color x:Key="AetherTextTertiaryColor">#730E1014</Color>
             <Color x:Key="AetherTextDisabledColor">#5C0E1014</Color>
             <Color x:Key="AetherSurfaceGlassColor">#CCFFFFFF</Color>
-            <Color x:Key="AetherSurfaceOsdColor">#9E0E1014</Color>
+            <Color x:Key="AetherSurfaceOsdColor">#BF0E1014</Color>
             <Color x:Key="AetherSurfaceLetterboxColor">#FF000000</Color>
             <Color x:Key="AetherSurfaceScrimColor">#4D000000</Color>
             <Color x:Key="AetherSurfaceDialogColor">#E6FFFFFF</Color>
@@ -376,11 +383,11 @@
             <Color x:Key="AetherStatusNeutralColor">#80000000</Color>
 
             <SolidColorBrush x:Key="AetherTextPrimaryBrush" Color="#FF0E1014" />
-            <SolidColorBrush x:Key="AetherTextSecondaryBrush" Color="#9E0E1014" />
+            <SolidColorBrush x:Key="AetherTextSecondaryBrush" Color="#B80E1014" />
             <SolidColorBrush x:Key="AetherTextTertiaryBrush" Color="#730E1014" />
             <SolidColorBrush x:Key="AetherTextDisabledBrush" Color="#5C0E1014" />
             <SolidColorBrush x:Key="AetherSurfaceGlassBrush" Color="#CCFFFFFF" />
-            <SolidColorBrush x:Key="AetherSurfaceOsdBrush" Color="#9E0E1014" />
+            <SolidColorBrush x:Key="AetherSurfaceOsdBrush" Color="#BF0E1014" />
             <SolidColorBrush x:Key="AetherSurfaceLetterboxBrush" Color="#FF000000" />
             <SolidColorBrush x:Key="AetherSurfaceScrimBrush" Color="#4D000000" />
             <SolidColorBrush x:Key="AetherSurfaceDialogBrush" Color="#E6FFFFFF" />

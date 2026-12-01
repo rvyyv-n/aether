@@ -17,7 +17,7 @@
     <x:Double x:Key="AetherSizeSettingsRow">60</x:Double>
     <x:Double x:Key="AetherSizeSettingsSubRow">48</x:Double>
     <x:Double x:Key="AetherSizeSettingsContentMax">960</x:Double>
-    <x:Double x:Key="AetherSizeSettingsCompactBreakpoint">640</x:Double>
+    <x:Double x:Key="AetherSizeSettingsCompactBreakpoint">720</x:Double>
     <x:Double x:Key="AetherSizeToggleWidth">40</x:Double>
     <x:Double x:Key="AetherSizeSegmentedItem">28</x:Double>
     <x:Double x:Key="AetherSizeComboHeight">32</x:Double>

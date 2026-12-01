@@ -70,7 +70,14 @@
             </Grid.RowDefinitions>
 
             <!--  Hero: tile, 16, title, 4, subtitle, 24, details (failures), 24, actions.  -->
-            <StackPanel x:Name="HomeHero" Margin="16,32,16,16" VerticalAlignment="Center">
+            <ScrollViewer
+                x:Name="HomeScroller"
+                Margin="0,32,0,0"
+                HorizontalScrollBarVisibility="Disabled"
+                HorizontalScrollMode="Disabled"
+                VerticalContentAlignment="Stretch"
+                VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="HomeHero" Margin="16,8,16,12" VerticalAlignment="Center">
                 <Border
                     x:Name="HeroTile"
                     Width="{StaticResource AetherSizeHeroTile}"
@@ -374,6 +381,7 @@
                     </Button>
                 </StackPanel>
             </StackPanel>
+            </ScrollViewer>
 
             <!--
                 Status footer: thin 1 px top divider, engine status dot and label on the left, active renderer readout
@@ -404,7 +412,7 @@
                         x:Name="StatusEngineInfo"
                         HorizontalAlignment="Right"
                         VerticalAlignment="Center"
-                        Foreground="{ThemeResource AetherTextTertiaryBrush}"
+                        Foreground="{ThemeResource AetherTextSecondaryBrush}"
                         Style="{StaticResource AetherCaptionTextStyle}"
                         Text="libmpv · D3D11"
                         Visibility="Collapsed" />
@@ -474,7 +482,7 @@
                 Content="&#xF5B0;"
                 CornerRadius="24"
                 FontSize="{StaticResource AetherSizePipPlayIcon}"
-                Style="{StaticResource AetherPlayButtonStyle}" />
+                Style="{StaticResource AetherPipPlayButtonStyle}" />
             <Grid
                 x:Name="PipSeekLine"
                 Height="16"

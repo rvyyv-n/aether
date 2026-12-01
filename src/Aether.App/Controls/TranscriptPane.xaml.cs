@@ -14,6 +14,8 @@ public sealed partial class TranscriptRow(TranscriptLine line, double duration)
     public string Time { get; } = Timecode.FormatClock(line.Start, duration);
 
     public string Text => Line.Text;
+
+    public override string ToString() => $"{Time} {Text}";
 }
 
 /// <summary>

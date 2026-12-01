@@ -112,6 +112,7 @@ public sealed partial class MainWindow : Window, IShellWindow
     private readonly RectInt32[] _captionRects = new RectInt32[3];
     private readonly bool[] _captionHasRect = new bool[3];
     private InputNonClientPointerSource? _nonClient;
+    private XamlRoot? _trackedXamlRoot;
     private NonClientRegionKind? _pressedCaption;
     private AspectRatioLock? _aspectLock;
     private DisplayRefreshSync? _displaySync;
@@ -189,6 +190,11 @@ public sealed partial class MainWindow : Window, IShellWindow
             Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= firstFrame;
             Shell.LayoutUpdated -= OnShellLayoutUpdated;
             Shell.ActualThemeChanged -= OnShellActualThemeChanged;
+            if (_trackedXamlRoot is not null)
+            {
+                _trackedXamlRoot.Changed -= OnXamlRootChanged;
+                _trackedXamlRoot = null;
+            }
             AppWindow.Changed -= OnAppWindowChanged;
             AppWindow.Closing -= OnAppWindowClosing;
             Shell.WritePerfTotals();
@@ -265,6 +271,11 @@ public sealed partial class MainWindow : Window, IShellWindow
         _nonClient.PointerPressed += OnNonClientPointerPressed;
         _nonClient.PointerReleased += OnNonClientPointerReleased;
         Shell.LayoutUpdated += OnShellLayoutUpdated;
+        if (Shell.XamlRoot is { } xamlRoot)
+        {
+            _trackedXamlRoot = xamlRoot;
+            xamlRoot.Changed += OnXamlRootChanged;
+        }
         UpdateCaptionRegions();
 
         ApplyTaskbarIcon();
@@ -296,10 +307,29 @@ public sealed partial class MainWindow : Window, IShellWindow
     /// <summary>Resizes the overlapped window so its client area matches <paramref name="logicalWidth"/> × <paramref name="logicalHeight"/> DIPs.</summary>
     internal void ResizeClientForAudit(int logicalWidth, int logicalHeight)
     {
+        if (_pip.IsOn)
+        {
+            LeavePictureInPicture(toFullScreen: false);
+        }
+        if (IsFullScreen)
+        {
+            SetFullScreen(false);
+        }
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized } presenter)
         {
             presenter.Restore();
         }
+        double scale = Shell.XamlRoot?.RasterizationScale ?? 1.0;
+        int frameWidth = Math.Max(0, AppWindow.Size.Width - AppWindow.ClientSize.Width);
+        int frameHeight = Math.Max(0, AppWindow.Size.Height - AppWindow.ClientSize.Height);
+        int targetWidth = (int)Math.Round(logicalWidth * scale) + frameWidth;
+        int targetHeight = (int)Math.Round(logicalHeight * scale) + frameHeight;
+        AppWindow.Resize(new SizeInt32(targetWidth, targetHeight));
+    }
+
+    /// <summary>Resizes the active CompactOverlay (PiP) window so its client area matches <paramref name="logicalWidth"/> × <paramref name="logicalHeight"/> DIPs.</summary>
+    internal void ResizePipClientForAudit(int logicalWidth, int logicalHeight)
+    {
         double scale = Shell.XamlRoot?.RasterizationScale ?? 1.0;
         int frameWidth = Math.Max(0, AppWindow.Size.Width - AppWindow.ClientSize.Width);
         int frameHeight = Math.Max(0, AppWindow.Size.Height - AppWindow.ClientSize.Height);
@@ -421,6 +451,10 @@ public sealed partial class MainWindow : Window, IShellWindow
         }
         if (fullScreen != IsFullScreen)
         {
+            if (fullScreen)
+            {
+                Shell.PrepareForLetterboxTransition();
+            }
             AppWindow.SetPresenter(fullScreen ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
         }
     }
@@ -466,6 +500,7 @@ public sealed partial class MainWindow : Window, IShellWindow
             {
                 _aspectLock.MinimumClientSize = (PipPlacement.MinWidth, PipPlacement.MinHeight);
             }
+            Shell.PrepareForLetterboxTransition();
             AppWindow.SetPresenter(AppWindowPresenterKind.CompactOverlay);
 
             // Measured on the overlay itself: full screen has no frame, the overlay has the usual resize border.
@@ -699,29 +734,50 @@ public sealed partial class MainWindow : Window, IShellWindow
         _lastAppliedActualTheme = actual;
 
         bool oled = ThemeModes.IsOled(theme);
-        Shell.RequestedTheme = theme switch
+        ElementTheme requested = theme switch
         {
             ThemeModes.Light => ElementTheme.Light,
             ThemeModes.Dark or ThemeModes.Oled => ElementTheme.Dark,
             _ => ElementTheme.Default,
         };
+        Shell.RequestedTheme = requested;
+        bool isDark = oled || requested == ElementTheme.Dark || (requested == ElementTheme.Default && ThemeTokens.AppTheme == ElementTheme.Dark);
+        WindowBorder.SetDarkMode(WinRT.Interop.WindowNative.GetWindowHandle(this), isDark);
+
         bool native = LookModes.IsNative(look);
         WindowBackdropMode backdrop = oled
             ? WindowBackdropMode.None
             : native ? WindowBackdropMode.Acrylic : WindowBackdropMode.MicaAlt;
-        if (_backdropApplied != backdrop)
+
+        // Avoid any transparent/white intermediate frame on OLED transitions: raise the pure-black veil before
+        // removing SystemBackdrop when entering OLED, and attach the new SystemBackdrop before dropping the veil
+        // when leaving OLED.
+        if (oled)
         {
-            _backdropApplied = backdrop;
-            SystemBackdrop = backdrop switch
+            OledTheme.Apply(true);
+            AccentTheme.Apply(accent);
+            Shell.ApplyLookMode(native, oled: true);
+            if (_backdropApplied != backdrop)
             {
-                WindowBackdropMode.None => null,
-                WindowBackdropMode.Acrylic => new DesktopAcrylicBackdrop(),
-                _ => new MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.BaseAlt },
-            };
+                _backdropApplied = backdrop;
+                SystemBackdrop = null;
+            }
         }
-        OledTheme.Apply(oled);
-        AccentTheme.Apply(accent);
-        Shell.ApplyLookMode(native, oled);
+        else
+        {
+            if (_backdropApplied != backdrop)
+            {
+                _backdropApplied = backdrop;
+                SystemBackdrop = backdrop switch
+                {
+                    WindowBackdropMode.Acrylic => new DesktopAcrylicBackdrop(),
+                    _ => new MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.BaseAlt },
+                };
+            }
+            OledTheme.Apply(false);
+            AccentTheme.Apply(accent);
+            Shell.ApplyLookMode(native, oled: false);
+        }
         if (_integrationsInitialized)
         {
             ApplyTaskbarIcon();
@@ -743,6 +799,8 @@ public sealed partial class MainWindow : Window, IShellWindow
     /// Zero allocations on steady layout passes.
     /// </summary>
     private void OnShellLayoutUpdated(object? sender, object e) => UpdateCaptionRegions();
+
+    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => UpdateCaptionRegions();
 
     private void OnShellActualThemeChanged(FrameworkElement sender, object args)
     {
@@ -787,9 +845,11 @@ public sealed partial class MainWindow : Window, IShellWindow
         }
     }
 
-    private static RectInt32 ToClientPixels(Windows.Foundation.Rect bounds, double scale) => new(
-        (int)Math.Round(bounds.X * scale), (int)Math.Round(bounds.Y * scale),
-        (int)Math.Round(bounds.Width * scale), (int)Math.Round(bounds.Height * scale));
+    private static RectInt32 ToClientPixels(Windows.Foundation.Rect bounds, double scale)
+    {
+        (int x, int y, int width, int height) = WindowGeometry.DipRectToClientPixels(bounds.X, bounds.Y, bounds.Width, bounds.Height, scale);
+        return new RectInt32(x, y, width, height);
+    }
 
     public void MinimizeWindow() => (AppWindow.Presenter as OverlappedPresenter)?.Minimize();
 

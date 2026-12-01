@@ -59,7 +59,7 @@
             Style="{StaticResource RecentCardButtonStyle}">
             <Grid>
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="106" />
+                    <RowDefinition x:Name="ThumbRow" Height="106" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
@@ -140,6 +140,7 @@
                 </Border>
 
                 <StackPanel
+                    x:Name="CaptionPanel"
                     Grid.Row="1"
                     Padding="10,8,10,9"
                     Spacing="2">

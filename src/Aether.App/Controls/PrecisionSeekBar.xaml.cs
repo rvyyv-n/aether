@@ -86,6 +86,8 @@ public sealed partial class PrecisionSeekBar : UserControl
     /// <summary>Enables seek-bar preview frames when a seekable video source is loaded.</summary>
     public bool PreviewsEnabled { get; set; }
 
+    internal bool HasPreviewFrame => PreviewFrame.Visibility == Visibility.Visible;
+
     /// <summary>The thumb is held: the bar and the clock follow the pointer, not playback.</summary>
     public bool IsDragging { get; private set; }
 
@@ -645,6 +647,25 @@ public sealed partial class PrecisionSeekBar : UserControl
 
         /// <summary>How much of this piece a fill reaching <paramref name="x"/> covers.</summary>
         public double Fill(double x) => Math.Clamp(x - Start, 0, End - Start);
+    }
+
+    internal void SetAuditHoverPreview(double? fraction)
+    {
+        if (fraction is { } f && _duration > 0 && BarWidth > 0)
+        {
+            _hovering = true;
+            _barLeftValid = false;
+            _pointerX = Math.Clamp(f, 0, 1) * BarWidth;
+            ArrangeProgress();
+            ArrangeHover();
+        }
+        else
+        {
+            _hovering = false;
+            _pointerX = double.NaN;
+            ArrangeProgress();
+            ArrangeHover();
+        }
     }
 
     internal void SeekToAutomationValue(double seconds)

@@ -41,6 +41,8 @@ public sealed partial class PlaylistDrawerRow(QueueRow row, string? duration) : 
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
+
+    public override string ToString() => Title;
 }
 
 /// <summary>

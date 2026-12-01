@@ -80,6 +80,12 @@ public sealed partial class RecentRow : UserControl
 
     public RecentItem Item { get; }
 
+    public void SetCompact(bool compact)
+    {
+        ThumbRow.Height = new GridLength(compact ? 48 : 106);
+        CaptionPanel.Padding = compact ? new Thickness(8, 4, 8, 5) : new Thickness(10, 8, 10, 9);
+    }
+
     public event EventHandler? OpenRequested;
 
     public event EventHandler? RemoveRequested;

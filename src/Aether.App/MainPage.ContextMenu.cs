@@ -1,3 +1,4 @@
+using Aether.Core.Interop.Rendering;
 using Aether.Core.Playback;
 using Aether.Core.Playback.Input;
 using Aether.Core.Playback.Recents;
@@ -22,6 +23,7 @@ public sealed partial class MainPage
     private const double RecentItemWidth = 278;
 
     private MenuFlyout? _contextMenu;
+    private bool _contextMenuHidesOsd;
     private MenuFlyoutItem? _ctxOpenFile;
     private MenuFlyoutItem? _ctxOpenUrl;
     private MenuFlyoutSubItem? _ctxRecent;
@@ -290,12 +292,41 @@ public sealed partial class MainPage
 
     private void OnContextMenuOpened(object? sender, object e)
     {
+        if (HasVideo && !IsPictureInPicture && !_tour.IsActive)
+        {
+            _contextMenuHidesOsd = true;
+            if (Osd is not null)
+            {
+                Osd.Visibility = Visibility.Collapsed;
+            }
+            if (ClipLayer is not null)
+            {
+                ClipLayer.Visibility = Visibility.Collapsed;
+            }
+            VideoSurface?.SetBackdropActive(BackdropSlot.Bar, false);
+            VideoSurface?.SetBackdropActive(BackdropSlot.Clip, false);
+        }
         HoldForMenu(true);
         SetMenuSurface(sender, true);
     }
 
     private void OnContextMenuClosed(object? sender, object e)
     {
+        if (_contextMenuHidesOsd)
+        {
+            _contextMenuHidesOsd = false;
+            bool showOsd = HasVideo && !IsPictureInPicture;
+            if (Osd is not null)
+            {
+                Osd.Visibility = showOsd ? Visibility.Visible : Visibility.Collapsed;
+            }
+            if (ClipLayer is not null)
+            {
+                ClipLayer.Visibility = showOsd ? Visibility.Visible : Visibility.Collapsed;
+            }
+            VideoSurface?.SetBackdropActive(BackdropSlot.Bar, _backdropAllowed && showOsd);
+            PostBackdropRegion();
+        }
         HoldForMenu(false);
         SetMenuSurface(sender, false);
         if (_tour.IsActive)

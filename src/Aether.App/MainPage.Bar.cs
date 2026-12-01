@@ -259,6 +259,25 @@ public sealed partial class MainPage
         }
     }
 
+    /// <summary>Deterministically snaps the transport bar between its slim pill (0) and full expanded card (1) during visual audits.</summary>
+    internal void SetAuditBarSlim(bool slim)
+    {
+        if (Osd is null || _bar is null || _barExtras is null)
+        {
+            return;
+        }
+        bool expanded = !slim;
+        _barExpanded = expanded;
+        foreach (UIElement extra in _barExtras)
+        {
+            extra.IsHitTestVisible = expanded;
+        }
+        MeasureBarSlides();
+        _bar.JumpTo(expanded ? 1 : 0);
+        ApplyBarProgress();
+        PostBackdropRegion();
+    }
+
     /// <summary>
     /// Keeps the subtitles above the bar while it shows, and eases them back down as it hides. Only the part of the bar
     /// that is over the picture counts, so a letterboxed video leaves the subtitles where they are.

@@ -17,11 +17,40 @@ public sealed partial class SettingsView : UserControl
     public SettingsView()
     {
         InitializeComponent();
+        string settingsLabel = AppStrings.Get("Settings_Title");
+        AutomationProperties.SetName(SectionList, settingsLabel);
+        AutomationProperties.SetName(SectionPicker, settingsLabel);
         ContentScroller.SizeChanged += (_, _) => SyncContentWidth();
         ContentScroller.Loaded += (_, _) => SyncContentWidth();
         SectionList.ItemsSource = SettingsSection.All;
         SectionPicker.ItemsSource = SettingsSection.All;
         Show(SettingsSection.All[0]);
+    }
+
+    public void FocusInitialControl()
+    {
+        if (SectionList.Visibility == Visibility.Visible)
+        {
+            if (SectionList.SelectedItem is not null
+                && SectionList.ContainerFromItem(SectionList.SelectedItem) is Control container)
+            {
+                container.Focus(FocusState.Programmatic);
+                return;
+            }
+            SectionList.Focus(FocusState.Programmatic);
+        }
+        else if (SectionPicker.Visibility == Visibility.Visible)
+        {
+            SectionPicker.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private void OnSectionContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.Item is SettingsSection section && args.ItemContainer is not null)
+        {
+            AutomationProperties.SetName(args.ItemContainer, section.Title);
+        }
     }
 
     private void SyncContentWidth()

@@ -11,6 +11,9 @@ public sealed partial class SettingsSection(string glyph, string titleKey, Type 
 
     public Type PageType { get; } = pageType;
 
+    // UIA3 / Narrator falls back to ToString() for ListViewItem and ComboBoxItem names.
+    public override string ToString() => Title;
+
     // Concrete List<T> rather than IReadOnlyList<T> so CsWinRT generates AOT-safe IBindableVector marshaling
     // for ItemsControl.ItemsSource instead of exposing C#'s compiler-synthesized ReadOnlyArray wrapper.
     public static List<SettingsSection> All { get; } =

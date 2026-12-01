@@ -503,6 +503,10 @@ public sealed partial class MainPage
             TourStep.Menu => _tourMenuShown ? new TourRect(TourLayout.MenuInset, TitleBarInset, TourLayout.MenuWidth, height - TitleBarInset) : null,
             // Beside the home screen's content, in the open space, rather than over the file list.
             TourStep.Shortcuts => HomeContentBounds(),
+            // When highlighting OpenButton inside the transport bar, lift the card's clearance to the top edge of Osd so it never covers the timecode.
+            TourStep.Open when Osd is { Visibility: Visibility.Visible } && HomeView.Visibility != Visibility.Visible
+                && TourTargetOf(step)?.Rect is { } btnRect && Target(Osd, 0, padding: LightPadding)?.Rect is { } osdRect
+                => new TourRect(btnRect.X, Math.Min(btnRect.Y, osdRect.Y), btnRect.Width, btnRect.Bottom - Math.Min(btnRect.Y, osdRect.Y)),
             _ => TourTargetOf(step)?.Rect,
         };
         double cardHeight = Math.Max(TourCard.DesiredSize.Height, wasCollapsed ? 0 : TourCard.ActualHeight);

@@ -235,6 +235,7 @@ public partial class App : Application
         }
 
         PreloadStartupState();
+        WaitForStartupState();
         var window = new MainWindow();
         PerfLog.Mark("window_created_ms");
         _window = window;
@@ -260,13 +261,17 @@ public partial class App : Application
         window.Activate();
     }
 
-    // Fast-path: when preload already finished (normal case), restore immediately with zero waits or allocations.
-    // On slow disk, wait at most RestoreWait (25 ms) so cold start never stalls waiting for bounds.
-    private static void RestorePlacement(MainWindow window)
+    // Fast-path: when preload already finished (normal case), returns immediately with zero waits or allocations.
+    // Waiting before MainWindow creation ensures saved Theme/LookMode apply on frame 0 with zero cold-launch flash.
+    private static bool WaitForStartupState()
     {
         Task load = s_startupLoad;
-        bool ready = load.IsCompletedSuccessfully || load.Wait(RestoreWait);
-        if (ready
+        return load.IsCompletedSuccessfully || load.Wait(RestoreWait);
+    }
+
+    private static void RestorePlacement(MainWindow window)
+    {
+        if (WaitForStartupState()
             && Settings.Current.RememberWindowSize
             && WindowState.Saved is { } saved)
         {

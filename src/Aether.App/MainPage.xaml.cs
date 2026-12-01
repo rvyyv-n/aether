@@ -159,6 +159,7 @@ public sealed partial class MainPage : Page
         {
             PlaceRail();
             UpdateToastPlacement();
+            UpdateHomeCompactLayout();
         };
     }
 
@@ -522,6 +523,13 @@ public sealed partial class MainPage : Page
         _oledTheme = oled;
         LookCornerRadii radii = LookCornerRadii.For(native ? LookModes.Native : LookModes.Aether);
         HeroTile.CornerRadius = new CornerRadius(radii.Tile);
+        var homeActionRadius = new CornerRadius(native ? radii.Overlay : 18);
+        OpenFileButton.CornerRadius = homeActionRadius;
+        OpenUrlButton.CornerRadius = homeActionRadius;
+        if (StreamCancelButton is not null)
+        {
+            StreamCancelButton.CornerRadius = homeActionRadius;
+        }
         ApplyBarLookMode(radii);
         ApplyRailLookMode(radii);
         ApplySideLookMode();
@@ -532,6 +540,15 @@ public sealed partial class MainPage : Page
         }
         UpdateBackdropVeil(_lastHasVideo);
         PostBackdropRegion();
+    }
+
+    /// <summary>Paints the letterbox canvas pure black synchronously before Fullscreen or PiP presenter transitions to avoid any light backdrop flash.</summary>
+    internal void PrepareForLetterboxTransition()
+    {
+        if (HasVideo && !_settingsShown)
+        {
+            VideoHost.Background = ThemeTokens.Get<Brush>(VideoHost, "AetherSurfaceLetterboxBrush");
+        }
     }
 
     private void UpdateBackdropVeil(bool hasVideo)
@@ -1387,6 +1404,10 @@ public sealed partial class MainPage : Page
         {
             _fader.Exit(panel, ChromeFader.FromAbove);
         }
+        if (!show)
+        {
+            Focus(FocusState.Programmatic);
+        }
     }
 
     private void OnVolumeClick(object sender, RoutedEventArgs e) => ToggleMute();
@@ -1639,6 +1660,7 @@ public sealed partial class MainPage : Page
         else if (ClipDrawer?.Close() == true)
         {
             args.Handled = true;
+            Focus(FocusState.Programmatic);
         }
         else if (_diagnosticsShown)
         {
@@ -1716,7 +1738,17 @@ public sealed partial class MainPage : Page
         SettingsButton.Visibility = shown ? Visibility.Collapsed : Visibility.Visible;
         _chrome.SetHold(ChromeHolds.Settings, shown);
         Render();
-        if (!shown)
+        if (shown)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_settingsShown && SettingsHost?.Child is SettingsView view)
+                {
+                    view.FocusInitialControl();
+                }
+            });
+        }
+        else
         {
             Focus(FocusState.Programmatic);
         }
@@ -2175,6 +2207,7 @@ public sealed partial class MainPage : Page
                 RecentsList.ColumnDefinitions.Clear();
             }
             Render();
+            UpdateHomeCompactLayout();
             return;
         }
 
@@ -2220,6 +2253,39 @@ public sealed partial class MainPage : Page
             }
         }
         Render();
+        UpdateHomeCompactLayout();
+    }
+
+    private void UpdateHomeCompactLayout()
+    {
+        if (!_isLoaded || HomeHero is null || HeroTile is null)
+        {
+            return;
+        }
+        bool hasRecents = RecentsPanel is { Visibility: Visibility.Visible } && RecentsList.Children.Count > 0;
+        bool compact = hasRecents && ActualHeight > 0 && ActualHeight < 520;
+        double tile = compact ? 44 : (double)Application.Current.Resources["AetherSizeHeroTile"];
+        double glyph = compact ? 20 : (double)Application.Current.Resources["AetherSizeHeroGlyph"];
+        if (Math.Abs(HeroTile.Width - tile) > 0.5)
+        {
+            HeroTile.Width = tile;
+            HeroTile.Height = tile;
+            HeroGlyph.Width = glyph;
+            HeroGlyph.Height = glyph;
+        }
+        HomeHero.Margin = compact ? new Thickness(16, 2, 16, 2) : new Thickness(16, 8, 16, 12);
+        OpenActions.Margin = compact ? new Thickness(0, 10, 0, 0) : new Thickness(0, 24, 0, 0);
+        if (RecentsPanel is not null)
+        {
+            RecentsPanel.Margin = compact ? new Thickness(0, 6, 0, 0) : new Thickness(0, 24, 0, 0);
+            foreach (UIElement child in RecentsList.Children)
+            {
+                if (child is RecentRow card)
+                {
+                    card.SetCompact(compact);
+                }
+            }
+        }
     }
 
     private async Task LoadRecentCardThumbnailAsync(
@@ -2680,7 +2746,7 @@ public sealed partial class MainPage : Page
         }
         if (Osd is not null)
         {
-            Osd.Visibility = hasVideo && !pip ? Visibility.Visible : Visibility.Collapsed;
+            Osd.Visibility = hasVideo && !pip && !_contextMenuHidesOsd ? Visibility.Visible : Visibility.Collapsed;
         }
         if (hasVideo && !pip && App.IsClipsCreated && App.Clips.Items.Count > 0)
         {
@@ -2688,7 +2754,7 @@ public sealed partial class MainPage : Page
         }
         if (ClipLayer is not null)
         {
-            ClipLayer.Visibility = hasVideo && !pip ? Visibility.Visible : Visibility.Collapsed;
+            ClipLayer.Visibility = hasVideo && !pip && !_contextMenuHidesOsd ? Visibility.Visible : Visibility.Collapsed;
         }
         if (hasVideo && pip)
         {
@@ -2702,7 +2768,7 @@ public sealed partial class MainPage : Page
         bool backdropAllowed = hasVideo && !pip;
         if (VideoSurface is not null)
         {
-            VideoSurface.SetBackdropActive(BackdropSlot.Bar, backdropAllowed);
+            VideoSurface.SetBackdropActive(BackdropSlot.Bar, backdropAllowed && !_contextMenuHidesOsd);
             VideoSurface.SetBackdropActive(BackdropSlot.Sidebar, backdropAllowed && Rail is { Visibility: Visibility.Visible });
             VideoSurface.SetBackdropActive(BackdropSlot.SidePanel, backdropAllowed && _visibleSidePanel != SidePanel.None);
         }

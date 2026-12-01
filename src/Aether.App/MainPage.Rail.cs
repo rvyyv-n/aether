@@ -317,6 +317,10 @@ public sealed partial class MainPage
         NotifyActivity(); // the sidebar lives with the chrome, so wake it first
         _rail.Toggle();
         SyncRail();
+        if (_rail.IsOpen && RailPlayer is not null)
+        {
+            RailPlayer.Focus(FocusState.Keyboard);
+        }
     }
 
     /// <summary>Esc and the items close it at once and give the keyboard back to the page. True if it was open.</summary>
