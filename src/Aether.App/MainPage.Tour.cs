@@ -101,8 +101,9 @@ public sealed partial class MainPage
     private bool IsHomeIdle =>
         _isLoaded
         && _startup == StartupPhase.Ready
-        && _session?.ViewModel.Status == PlaybackStatus.Idle
+        && (_session is null || _session.ViewModel.Status == PlaybackStatus.Idle)
         && _pendingOpen is null
+        && _pendingOpenRequest is null
         && _openUrl.Stage == OpenUrlStage.Closed
         && !_settingsShown
         && !_dragging;
@@ -247,8 +248,11 @@ public sealed partial class MainPage
         if (_tourMenuShown)
         {
             _tourMenuShown = false;
-            ContextMenu.Hide();
-            ContextMenu.OverlayInputPassThroughElement = null;
+            if (_contextMenu is not null)
+            {
+                _contextMenu.Hide();
+                _contextMenu.OverlayInputPassThroughElement = null;
+            }
         }
     }
 
@@ -289,9 +293,10 @@ public sealed partial class MainPage
         {
             return;
         }
+        MenuFlyout menu = EnsureContextMenu();
         RefreshContextMenu();
-        ContextMenu.OverlayInputPassThroughElement = TourLayer;
-        ContextMenu.ShowAt(VideoHost, new FlyoutShowOptions
+        menu.OverlayInputPassThroughElement = TourLayer;
+        menu.ShowAt(VideoHost, new FlyoutShowOptions
         {
             Position = new Point(TourLayout.MenuInset, TitleBarInset + TourLayout.MenuInset),
             ShowMode = FlyoutShowMode.Transient,
@@ -311,18 +316,22 @@ public sealed partial class MainPage
                 {
                     return Target(OpenActions, Motion.Token("AetherSizeControl") / 2 + LightPadding);
                 }
-                return Osd.Visibility == Visibility.Visible ? Target(OpenButton, 6 + LightPadding) : null;
+                return Osd is { Visibility: Visibility.Visible } ? Target(OpenButton, 6 + LightPadding) : null;
             case TourStep.Controls:
-                if (Osd.Visibility == Visibility.Visible)
+                if (Osd is { Visibility: Visibility.Visible })
                 {
                     return Target(Osd, Osd.CornerRadius.TopLeft + LightPadding);
                 }
                 // No video: a dashed outline where the bar will sit.
-                double width = Math.Min(Motion.Token("AetherSizeOsdWidth"), TourLayer.ActualWidth - Osd.Margin.Left - Osd.Margin.Right);
+                double marginLeft = Osd?.Margin.Left ?? 16;
+                double marginRight = Osd?.Margin.Right ?? 16;
+                double marginBottom = Osd?.Margin.Bottom ?? 24;
+                double cornerRadius = Osd?.CornerRadius.TopLeft ?? LookCornerRadii.For(_nativeLook ? LookModes.Native : LookModes.Aether).Transport;
+                double width = Math.Min(Motion.Token("AetherSizeOsdWidth"), TourLayer.ActualWidth - marginLeft - marginRight);
                 double height = Motion.Token("AetherSizeOsdHeight");
                 var slot = new TourRect(
-                    (TourLayer.ActualWidth - width) / 2, TourLayer.ActualHeight - Osd.Margin.Bottom - height, width, height);
-                return new TourTarget(slot.Inflate(LightPadding), Osd.CornerRadius.TopLeft + LightPadding, Dashed: true);
+                    (TourLayer.ActualWidth - width) / 2, TourLayer.ActualHeight - marginBottom - height, width, height);
+                return new TourTarget(slot.Inflate(LightPadding), cornerRadius + LightPadding, Dashed: true);
             case TourStep.Settings:
                 // The gear sits flush with the top edge, so its ring goes just inside it.
                 return TitleBar.Visibility == Visibility.Visible && SettingsButton.Visibility == Visibility.Visible
@@ -494,6 +503,10 @@ public sealed partial class MainPage
             TourStep.Menu => _tourMenuShown ? new TourRect(TourLayout.MenuInset, TitleBarInset, TourLayout.MenuWidth, height - TitleBarInset) : null,
             // Beside the home screen's content, in the open space, rather than over the file list.
             TourStep.Shortcuts => HomeContentBounds(),
+            // When highlighting OpenButton inside the transport bar, lift the card's clearance to the top edge of Osd so it never covers the timecode.
+            TourStep.Open when Osd is { Visibility: Visibility.Visible } && HomeView.Visibility != Visibility.Visible
+                && TourTargetOf(step)?.Rect is { } btnRect && Target(Osd, 0, padding: LightPadding)?.Rect is { } osdRect
+                => new TourRect(btnRect.X, Math.Min(btnRect.Y, osdRect.Y), btnRect.Width, btnRect.Bottom - Math.Min(btnRect.Y, osdRect.Y)),
             _ => TourTargetOf(step)?.Rect,
         };
         double cardHeight = Math.Max(TourCard.DesiredSize.Height, wasCollapsed ? 0 : TourCard.ActualHeight);

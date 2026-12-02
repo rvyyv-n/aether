@@ -147,7 +147,7 @@ public sealed unsafe class DxgiPresenter : IDisposable
         PixelHeight = desc.Height;
     }
 
-    ~DxgiPresenter() => ReleaseAll();
+    ~DxgiPresenter() => ReleaseAll(disposing: false);
 
     /// <summary>Borrowed <c>IDXGISwapChain2*</c> (also a valid <c>IDXGISwapChain1*</c>) for <c>ISwapChainPanelNative::SetSwapChain</c>.</summary>
     public nint SwapChainPointer => _swapChain != 0 ? _swapChain : throw new ObjectDisposedException(nameof(DxgiPresenter));
@@ -617,14 +617,17 @@ public sealed unsafe class DxgiPresenter : IDisposable
 
     public void Dispose()
     {
-        ReleaseAll();
+        ReleaseAll(disposing: true);
         GC.SuppressFinalize(this);
     }
 
-    private void ReleaseAll()
+    private void ReleaseAll(bool disposing)
     {
         Com.Release(ref _rtv);
-        _frameLatencyHandle?.Dispose();
+        if (disposing)
+        {
+            _frameLatencyHandle?.Dispose();
+        }
         lock (_matrixLock)
         {
             Com.Release(ref _swapChain);

@@ -7,10 +7,6 @@
     xmlns:local="using:Aether_App"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
-    <Window.SystemBackdrop>
-        <MicaBackdrop Kind="BaseAlt" />
-    </Window.SystemBackdrop>
-
-    <!--  The page draws its own title bar over the video; the window only hosts it.  -->
+    <!--  SystemBackdrop is applied once in MainWindow.ApplyTheme() based on saved Theme/LookMode.  -->
     <local:MainPage x:Name="Shell" />
 </Window>

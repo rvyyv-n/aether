@@ -127,4 +127,36 @@ public class WindowGeometryTests
         PixelRect proposed = new(10, 20, 20, 25);
         Assert.Equal(proposed, WindowGeometry.ConstrainToAspect(proposed, SizingEdge.Right, 1.5, 14, 7));
     }
+
+    [Theory]
+    [InlineData(1.0, 640)]
+    [InlineData(1.25, 640)]
+    [InlineData(1.25, 1281)]
+    [InlineData(1.5, 1280)]
+    [InlineData(1.5, 1003)]
+    [InlineData(1.75, 1280)]
+    [InlineData(1.75, 641)]
+    [InlineData(2.0, 1440)]
+    public void DipRectToClientPixels_AdjacentCaptionButtons_TileWithoutGapsOrOverlaps(double scale, double windowWidthDip)
+    {
+        const double buttonWidth = 46;
+        const double titleHeight = 32;
+        double minX = windowWidthDip - buttonWidth * 3;
+        double maxX = windowWidthDip - buttonWidth * 2;
+        double closeX = windowWidthDip - buttonWidth;
+
+        var minRect = WindowGeometry.DipRectToClientPixels(minX, 0, buttonWidth, titleHeight, scale);
+        var maxRect = WindowGeometry.DipRectToClientPixels(maxX, 0, buttonWidth, titleHeight, scale);
+        var closeRect = WindowGeometry.DipRectToClientPixels(closeX, 0, buttonWidth, titleHeight, scale);
+
+        Assert.Equal(0, minRect.Y);
+        Assert.Equal(minRect.Height, maxRect.Height);
+        Assert.Equal(maxRect.Height, closeRect.Height);
+        Assert.True(minRect.Width > 0 && maxRect.Width > 0 && closeRect.Width > 0);
+
+        // Exact edge-to-edge tiling: zero 1 px gap and zero 1 px overlap between adjacent caption buttons.
+        Assert.Equal(maxRect.X, minRect.X + minRect.Width);
+        Assert.Equal(closeRect.X, maxRect.X + maxRect.Width);
+        Assert.Equal((int)Math.Round(windowWidthDip * scale, MidpointRounding.AwayFromZero), closeRect.X + closeRect.Width);
+    }
 }

@@ -24,18 +24,36 @@ public sealed partial class MainPage
     private bool _videoPushing;
     private bool _videoStale; // the state changed again while a push was running
 
-    private readonly LookLibrary _looks = new(LookLibrary.DefaultBuiltInDirectory, LookLibrary.DefaultUserDirectory);
+    private LookLibrary? _looks;
+    private LookLibrary Looks => _looks ??= new LookLibrary(LookLibrary.DefaultBuiltInDirectory, LookLibrary.DefaultUserDirectory);
     private bool _lookApplied; // mpv currently has the Look's filters and the copy-back decoder
     private bool _lookPushing;
     private bool _lookStale;
     private Controls.VideoPanel? _videoPanel;
+    private Microsoft.UI.Xaml.Controls.Flyout? _videoFlyout;
 
     private VideoLook CurrentLook => VideoLook.FromSettings(App.Settings.Current);
 
-    private void InitializeVideo()
+    private Microsoft.UI.Xaml.Controls.Flyout EnsureVideoFlyout()
     {
-        // Light dismiss would otherwise swallow the first click on the pill, as for the volume flyout.
-        VideoFlyout.OverlayInputPassThroughElement = Osd;
+        if (_videoFlyout is not null)
+        {
+            return _videoFlyout;
+        }
+        App.EnsurePlayerStylesLoaded();
+        EnsureOsd();
+        var flyout = new Microsoft.UI.Xaml.Controls.Flyout
+        {
+            AreOpenCloseAnimationsEnabled = false,
+            SystemBackdrop = new NoBackdrop(),
+            Placement = FlyoutPlacementMode.TopEdgeAlignedRight,
+            FlyoutPresenterStyle = (Style)Application.Current.Resources["AetherBarFlyoutPresenterStyle"],
+            OverlayInputPassThroughElement = Osd,
+        };
+        flyout.Opened += OnVideoFlyoutOpened;
+        flyout.Closed += OnVideoFlyoutClosed;
+        _videoFlyout = flyout;
+        return flyout;
     }
 
     private Controls.VideoPanel EnsureVideoPanel()
@@ -45,13 +63,14 @@ public sealed partial class MainPage
             return _videoPanel;
         }
         App.EnsureSettingsControlsLoaded();
-        var panel = new Controls.VideoPanel { Library = _looks };
+        Microsoft.UI.Xaml.Controls.Flyout flyout = EnsureVideoFlyout();
+        var panel = new Controls.VideoPanel { Library = Looks };
         panel.Adjusted += OnVideoAdjusted;
         panel.LookChanged += (_, look) => ApplyLook(look);
         panel.AddLookRequested += (_, _) => _ = AddLookAsync();
         panel.OpenLooksFolderRequested += (_, _) => _ = OpenLooksFolderAsync();
         _videoPanel = panel;
-        VideoFlyout.Content = panel;
+        flyout.Content = panel;
         return panel;
     }
 
@@ -59,7 +78,7 @@ public sealed partial class MainPage
     private string? ExportFilterChain()
     {
         VideoLook look = CurrentLook;
-        return look.ExportFilter(_looks.ResolvePath(look.Grade), _video ?? VideoAdjustments.FromSettings(App.Settings.Current));
+        return look.ExportFilter(Looks.ResolvePath(look.Grade), _video ?? VideoAdjustments.FromSettings(App.Settings.Current));
     }
 
     /// <summary>The menu closes after this click, and its Closed handler opens the flyout, so the two holds do not cross.</summary>
@@ -89,19 +108,19 @@ public sealed partial class MainPage
         // Keep the panel strictly between the title bar and the expanded transport bar so WinUI never flips it sideways.
         panel.MaxPanelHeight = MaxBarFlyoutPanelHeight();
         ClipDrawer?.Close();
-        VideoFlyout.ShowAt(Osd, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedRight, ShowMode = FlyoutShowMode.Standard });
+        EnsureVideoFlyout().ShowAt(Osd, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedRight, ShowMode = FlyoutShowMode.Standard });
     }
 
     private void OnVideoFlyoutOpened(object? sender, object e)
     {
         HoldForMenu(true);
-        SetPopupSurface(VideoFlyout, _videoPanel);
+        SetPopupSurface(_videoFlyout, _videoPanel);
     }
 
     private void OnVideoFlyoutClosed(object? sender, object e)
     {
         HoldForMenu(false);
-        SetPopupSurface(VideoFlyout, null);
+        SetPopupSurface(_videoFlyout, null);
         Focus(FocusState.Programmatic); // keep Space and the frame-step keys on the page
     }
 
@@ -183,7 +202,7 @@ public sealed partial class MainPage
     /// <summary>A look file that has gone from the folder falls back to None, and the choice is saved that way.</summary>
     private VideoLook FallBackFromMissingGrade(VideoLook look)
     {
-        if (look.Grade == VideoLook.NoGrade || _looks.ResolvePath(look.Grade) is not null)
+        if (look.Grade == VideoLook.NoGrade || Looks.ResolvePath(look.Grade) is not null)
         {
             return look;
         }
@@ -231,7 +250,7 @@ public sealed partial class MainPage
             {
                 _lookStale = false;
                 VideoLook look = CurrentLook;
-                string filter = look.MpvFilter(_looks.ResolvePath(look.Grade));
+                string filter = look.MpvFilter(Looks.ResolvePath(look.Grade));
                 bool active = filter.Length > 0;
                 if (!active && !_lookApplied)
                 {
@@ -280,7 +299,7 @@ public sealed partial class MainPage
         {
             return;
         }
-        VideoFlyout.Hide(); // the picker takes focus, which would close it anyway
+        _videoFlyout?.Hide(); // the picker takes focus, which would close it anyway
         var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
         picker.FileTypeFilter.Add(".cube");
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(window));
@@ -299,7 +318,7 @@ public sealed partial class MainPage
         }
         if (file is not null)
         {
-            if (_looks.TryImport(file.Path) is { } grade)
+            if (Looks.TryImport(file.Path) is { } grade)
             {
                 ApplyLook(CurrentLook with { Grade = grade });
             }
@@ -315,8 +334,8 @@ public sealed partial class MainPage
     {
         try
         {
-            Directory.CreateDirectory(_looks.UserDirectory);
-            await Launcher.LaunchFolderPathAsync(_looks.UserDirectory);
+            Directory.CreateDirectory(Looks.UserDirectory);
+            await Launcher.LaunchFolderPathAsync(Looks.UserDirectory);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

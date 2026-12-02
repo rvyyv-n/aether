@@ -163,6 +163,28 @@ public sealed class ControlsAndNavigationTests : IDisposable
         AutomationElement? sectionList = session.WaitForElement("SectionList", TimeSpan.FromSeconds(6));
         Assert.NotNull(sectionList);
 
+        // Accessibility (Pass 25.3): every Settings section ListViewItem must announce its human-readable title,
+        // never the CLR type name ("Aether_App.Settings.SettingsSection").
+        string[] expectedSections = ["General", "Playback", "Video", "Audio", "Subtitles", "Streaming", "Shortcuts", "Advanced", "About"];
+        AutomationElement[] listItems = Retry.WhileNull(
+            () =>
+            {
+                AutomationElement[] found = sectionList!.FindAllDescendants(
+                    session.Cf.ByControlType(FlaUI.Core.Definitions.ControlType.ListItem));
+                return found.Length == expectedSections.Length ? found : null;
+            },
+            timeout: TimeSpan.FromSeconds(4),
+            interval: TimeSpan.FromMilliseconds(100)).Result ?? [];
+        Assert.Equal(expectedSections.Length, listItems.Length);
+        string[] actualNames = listItems.Select(item => item.Name ?? string.Empty).ToArray();
+        foreach (string name in actualNames)
+        {
+            Assert.False(string.IsNullOrWhiteSpace(name), "Settings section item had an empty UIA Name.");
+            Assert.DoesNotContain("SettingsSection", name, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Aether_App", name, StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.Equal(expectedSections, actualNames);
+
         AutomationElement? pageTitle = session.WaitForElement("PageTitle", TimeSpan.FromSeconds(4));
         Assert.NotNull(pageTitle);
         Assert.Equal("General", pageTitle!.Name);

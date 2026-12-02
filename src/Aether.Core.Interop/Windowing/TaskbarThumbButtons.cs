@@ -206,38 +206,38 @@ public sealed unsafe class TaskbarThumbButtons : IDisposable
         _added = true;
     }
 
-    private void PushButtons()
+    private void PushButtons(uint? dpiOverride = null)
     {
         if (!_added)
         {
             return;
         }
         ThumbButton* buttons = stackalloc ThumbButton[ButtonCount];
-        Fill(buttons, ThbIcon | ThbTooltip | ThbFlags);
+        Fill(buttons, ThbIcon | ThbTooltip | ThbFlags, dpiOverride);
         ((delegate* unmanaged[Stdcall]<nint, nint, uint, ThumbButton*, int>)Com.Vtbl(_taskbar)[ThumbBarUpdateButtonsSlot])(
             _taskbar, _hwnd, ButtonCount, buttons);
     }
 
-    private void Fill(ThumbButton* buttons, uint mask)
+    private void Fill(ThumbButton* buttons, uint mask, uint? dpiOverride = null)
     {
-        Describe(&buttons[0], mask, TaskbarButton.Previous, TaskbarGlyph.Previous, _previousTip, _previousEnabled);
-        Describe(&buttons[1], mask, TaskbarButton.PlayPause, _playPauseGlyph, _playPauseTip, _playPauseEnabled);
-        Describe(&buttons[2], mask, TaskbarButton.Next, TaskbarGlyph.Next, _nextTip, _nextEnabled);
+        Describe(&buttons[0], mask, TaskbarButton.Previous, TaskbarGlyph.Previous, _previousTip, _previousEnabled, dpiOverride);
+        Describe(&buttons[1], mask, TaskbarButton.PlayPause, _playPauseGlyph, _playPauseTip, _playPauseEnabled, dpiOverride);
+        Describe(&buttons[2], mask, TaskbarButton.Next, TaskbarGlyph.Next, _nextTip, _nextEnabled, dpiOverride);
     }
 
-    private void Describe(ThumbButton* button, uint mask, TaskbarButton id, TaskbarGlyph glyph, string tip, bool enabled)
+    private void Describe(ThumbButton* button, uint mask, TaskbarButton id, TaskbarGlyph glyph, string tip, bool enabled, uint? dpiOverride = null)
     {
         *button = default;
         button->Mask = mask;
         button->Id = (uint)id;
-        button->Icon = IconFor(glyph);
+        button->Icon = IconFor(glyph, dpiOverride);
         tip.AsSpan(0, Math.Min(tip.Length, TipLength - 1)).CopyTo(new Span<char>(button->Tip, TipLength));
         button->Flags = enabled ? 0 : ThbfDisabled;
     }
 
-    private nint IconFor(TaskbarGlyph glyph)
+    private nint IconFor(TaskbarGlyph glyph, uint? dpiOverride = null)
     {
-        uint dpi = User32.GetDpiForWindow(_hwnd);
+        uint dpi = dpiOverride is > 0 ? dpiOverride.Value : User32.GetDpiForWindow(_hwnd);
         if (dpi == 0)
         {
             dpi = 96;
@@ -258,7 +258,7 @@ public sealed unsafe class TaskbarThumbButtons : IDisposable
 
     internal static int IconSizeForDpi(uint dpi)
     {
-        uint effectiveDpi = dpi == 0 ? 96u : dpi;
+        uint effectiveDpi = dpi == 0 ? 96u : Math.Clamp(dpi, 96u, 480u);
         return Math.Max(16, (int)Math.Round(16.0 * effectiveDpi / 96.0));
     }
 
@@ -365,7 +365,7 @@ public sealed unsafe class TaskbarThumbButtons : IDisposable
         if (_added)
         {
             DestroyIcons();
-            PushButtons();
+            PushButtons(dpi);
         }
     }
 

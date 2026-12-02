@@ -137,6 +137,7 @@
             Grid.RowSpan="2"
             HorizontalAlignment="Stretch"
             Padding="10,12,10,12"
+            ContainerContentChanging="OnSectionContainerContentChanging"
             IsItemClickEnabled="False"
             ItemContainerStyle="{StaticResource SectionItemStyle}"
             ItemTemplate="{StaticResource SectionTemplate}"

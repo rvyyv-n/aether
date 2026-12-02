@@ -138,4 +138,23 @@ public static class WindowGeometry
         }
         return new PixelRect(left, top, right, bottom);
     }
+
+    /// <summary>
+    /// Converts a DIP rectangle into physical client pixels using edge-based rounding so adjacent regions
+    /// (such as Minimize, Maximize, and Close caption buttons) tile with zero 1 px gaps or overlaps at
+    /// fractional DPI scales (125%, 150%, 175%).
+    /// </summary>
+    public static (int X, int Y, int Width, int Height) DipRectToClientPixels(
+        double x, double y, double width, double height, double scale)
+    {
+        if (!double.IsFinite(scale) || scale <= 0 || !double.IsFinite(width) || !double.IsFinite(height) || width <= 0 || height <= 0)
+        {
+            return (0, 0, 0, 0);
+        }
+        int left = (int)Math.Round(x * scale, MidpointRounding.AwayFromZero);
+        int top = (int)Math.Round(y * scale, MidpointRounding.AwayFromZero);
+        int right = (int)Math.Round((x + width) * scale, MidpointRounding.AwayFromZero);
+        int bottom = (int)Math.Round((y + height) * scale, MidpointRounding.AwayFromZero);
+        return (left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
+    }
 }

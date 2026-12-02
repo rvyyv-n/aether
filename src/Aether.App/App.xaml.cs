@@ -8,22 +8,7 @@ using Aether.PvP.Review.Clipping;
 using Aether_App.Input;
 using Aether_App.Playback;
 using Microsoft.UI.Dispatching;
-using Microsoft.Windows.AppLifecycle;
-using Windows.ApplicationModel;
-using Windows.ApplicationModel.Activation;
-using Windows.Foundation;
-using Windows.Foundation.Collections;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Data;
-using Microsoft.UI.Xaml.Input;
-using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Navigation;
-using Microsoft.UI.Xaml.Shapes;
-
-// To learn more about WinUI, the WinUI project structure,
-// and more about our project templates, see: http://aka.ms/winui-project-info.
 
 namespace Aether_App;
 
@@ -32,17 +17,36 @@ namespace Aether_App;
 /// </summary>
 public partial class App : Application
 {
-    // The longest the first window waits for the settings and window files before using the default size.
-    private static readonly TimeSpan RestoreWait = TimeSpan.FromMilliseconds(150);
+    // Bounded grace period if startup settings/window I/O is still in flight when the window is ready to show.
+    private static readonly TimeSpan RestoreWait = TimeSpan.FromMilliseconds(25);
 
     private static readonly object RedirectGate = new();
+    private static readonly List<PendingHandoff> s_pendingHandoffs = new();
+    private static readonly Queue<Guid> s_handledLaunchOrder = new();
+    private static readonly HashSet<Guid> s_handledLaunchIds = new();
+    private const int MaxHandledLaunchIds = 64;
     private static MainWindow? s_window;
     private static DispatcherQueue? s_queue;
+    private static bool s_closing;
     private static string? s_earlyPath; // a file handed over before the window existed
     private static bool s_earlyActivation;
-    private static Task s_windowLoaded = Task.CompletedTask;
+    private static Task s_startupLoad = Task.CompletedTask;
     private static int s_startupPreloaded;
+    private static bool? s_mpvBinaryPresent;
+    private static readonly SingleFlightLoader s_recentsLoader = new(() => Recents.Load());
+    private static readonly SingleFlightLoader s_resumeLoader = new(() => Resume.Load());
+    private static readonly SingleFlightLoader s_clipsLoader = new(() => Clips.Load());
+    private static bool s_xamlControlsLoaded;
+    private static bool s_playerStylesLoaded;
     private static bool s_settingsControlsLoaded;
+
+    private static readonly Lazy<SettingsStore> s_settings = new(() => new SettingsStore(CreateStorage(FileSettingsStorage.DefaultPath())));
+    private static readonly Lazy<ShortcutSettings> s_shortcuts = new(() => new ShortcutSettings(Settings));
+    private static readonly Lazy<RecentsStore> s_recents = new(() => new RecentsStore(CreateStorage(RecentsStore.DefaultPath())));
+    private static readonly Lazy<ResumeStore> s_resume = new(() => new ResumeStore(CreateStorage(ResumeStore.DefaultPath())));
+    private static readonly Lazy<ClipShelf> s_clips = new(() => new ClipShelf(CreateStorage(ClipShelf.DefaultPath())));
+    private static readonly Lazy<WindowStateStore> s_windowState = new(() => new WindowStateStore(CreateStorage(WindowStateStore.DefaultPath())));
+    private static readonly Lazy<ClipExportService> s_clipExport = new(() => new ClipExportService(encoderCache: new FileEncoderCache(FileEncoderCache.DefaultPath())));
 
     private Window? _window;
 
@@ -53,31 +57,39 @@ public partial class App : Application
     internal static Aether_App.Playback.PlayerSession? Session => s_window?.Session;
 
     private static ISettingsStorage CreateStorage(string defaultPath) =>
-        VisualAuditSession.IsActive ? new InMemorySettingsStorage() : new FileSettingsStorage(defaultPath);
+        VisualAuditSession.IsActive || PerfLog.UseDefaultSettings
+            ? new InMemorySettingsStorage()
+            : new FileSettingsStorage(defaultPath);
 
-    /// <summary>The single settings instance. Loaded on the thread pool at launch; it holds defaults until then.</summary>
-    public static SettingsStore Settings { get; } = new(CreateStorage(FileSettingsStorage.DefaultPath()));
+    /// <summary>The single settings instance. Loaded off the UI thread at launch; holds defaults until then.</summary>
+    public static SettingsStore Settings => s_settings.Value;
 
-    /// <summary>The configurable shortcut keys, kept in <see cref="Settings"/>.</summary>
-    public static ShortcutSettings Shortcuts { get; } = new(Settings);
+    /// <summary>The configurable shortcut keys, kept in <see cref="Settings"/>. Constructed on first access.</summary>
+    public static ShortcutSettings Shortcuts => s_shortcuts.Value;
 
-    /// <summary>Completes once saved settings are read; engine start waits on it so start-only options use the saved values.</summary>
-    public static Task SettingsLoaded { get; private set; } = Task.CompletedTask;
+    /// <summary>Completes once saved settings (and saved window bounds, when enabled) are read.</summary>
+    public static Task SettingsLoaded => s_startupLoad;
 
-    /// <summary>Recently opened files for the empty state. Loaded on the thread pool at launch; empty until then.</summary>
-    public static RecentsStore Recents { get; } = new(CreateStorage(RecentsStore.DefaultPath()));
+    /// <summary>Recently opened files for the empty state. Constructed and loaded off the startup critical path.</summary>
+    public static RecentsStore Recents => s_recents.Value;
 
-    /// <summary>Where each file was left, for Resume playback. Loaded on the thread pool at launch; empty until then.</summary>
-    public static ResumeStore Resume { get; } = new(CreateStorage(ResumeStore.DefaultPath()));
+    /// <summary>Where each file was left, for Resume playback. Constructed and loaded lazily on demand.</summary>
+    public static ResumeStore Resume => s_resume.Value;
 
-    /// <summary>Exported clips for the clip drawer. Loaded on the thread pool at launch; empty until then.</summary>
-    public static ClipShelf Clips { get; } = new(CreateStorage(ClipShelf.DefaultPath()));
+    /// <summary>Exported clips for the clip drawer. Constructed and loaded lazily when clip features are used.</summary>
+    public static ClipShelf Clips => s_clips.Value;
 
-    /// <summary>Where the main window was left, for Remember window size. Loaded on the thread pool at launch.</summary>
-    public static WindowStateStore WindowState { get; } = new(CreateStorage(WindowStateStore.DefaultPath()));
+    /// <summary>Where the main window was left, for Remember window size.</summary>
+    public static WindowStateStore WindowState => s_windowState.Value;
 
-    /// <summary>Lossless clip export through FFmpeg on the PATH, pre-warmed by the clip drawer once the page is idle.</summary>
-    public static ClipExportService ClipExport { get; } = new(encoderCache: new FileEncoderCache(FileEncoderCache.DefaultPath()));
+    /// <summary>Lossless clip export through FFmpeg, constructed lazily when the clip drawer first needs it.</summary>
+    public static ClipExportService ClipExport => s_clipExport.Value;
+
+    internal static bool IsShortcutsCreated => s_shortcuts.IsValueCreated;
+    internal static bool IsRecentsCreated => s_recents.IsValueCreated;
+    internal static bool IsResumeCreated => s_resume.IsValueCreated;
+    internal static bool IsClipsCreated => s_clips.IsValueCreated;
+    internal static bool IsMpvBinaryPresent => s_mpvBinaryPresent ??= Aether.Core.Interop.NativeLibraries.IsMpvBinaryPresent();
 
     /// <summary>
     /// Initializes the singleton application object.  This is the first line of authored code
@@ -86,21 +98,79 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
+        PerfLog.Mark("app_ctor_ms");
     }
 
-    /// <summary>Starts loading settings and saved window bounds on the thread pool before XAML initializes.</summary>
+    /// <summary>
+    /// Starts loading settings and (when RememberWindowSize is enabled) saved window bounds on one
+    /// background task before XAML initializes, without touching non-critical stores or Aether.PvP.Review.
+    /// </summary>
     internal static void PreloadStartupState()
     {
         if (Interlocked.Exchange(ref s_startupPreloaded, 1) == 0)
         {
-            SettingsLoaded = Task.Run(Settings.Load);
-            s_windowLoaded = Task.Run(WindowState.Load);
+            s_startupLoad = Task.Run(() =>
+            {
+                s_mpvBinaryPresent = Aether.Core.Interop.NativeLibraries.IsMpvBinaryPresent();
+                Settings.Load();
+                if (Settings.Current.RememberWindowSize)
+                {
+                    WindowState.Load();
+                }
+            });
         }
     }
 
-    /// <summary>Lazily merges <c>SettingsControls.xaml</c> before any control or deferred overlay that uses its styles is realized.</summary>
+    /// <summary>Starts loading saved recents on a background thread once; all callers share the same task.</summary>
+    internal static Task EnsureRecentsLoadedAsync() => s_recentsLoader.EnsureLoadedAsync();
+
+    /// <summary>Blocks until saved recents have finished loading (runs synchronously once if not yet started).</summary>
+    internal static void EnsureRecentsLoaded() => s_recentsLoader.EnsureLoaded();
+
+    /// <summary>Starts loading saved resume positions on a background thread once; all callers share the same task.</summary>
+    internal static Task EnsureResumeLoadedAsync() => s_resumeLoader.EnsureLoadedAsync();
+
+    /// <summary>Blocks until saved resume positions have finished loading (runs synchronously once if not yet started).</summary>
+    internal static void EnsureResumeLoaded() => s_resumeLoader.EnsureLoaded();
+
+    /// <summary>Starts loading saved clip shelf entries on a background thread once; all callers share the same task.</summary>
+    internal static Task EnsureClipsLoadedAsync() => s_clipsLoader.EnsureLoadedAsync();
+
+    /// <summary>Blocks until saved clip shelf entries have finished loading (runs synchronously once if not yet started).</summary>
+    internal static void EnsureClipsLoaded() => s_clipsLoader.EnsureLoaded();
+
+    /// <summary>
+    /// Lazily inserts WinUI's <c>XamlControlsResources</c> at index 0 (below <c>DesignTokens.xaml</c> so Aether's
+    /// overrides retain precedence) before any Fluent control surface (playback bar, menus, progress indicators,
+    /// overlays, or Settings) realizes.
+    /// </summary>
+    internal static void EnsureXamlControlsLoaded()
+    {
+        if (s_xamlControlsLoaded)
+        {
+            return;
+        }
+        s_xamlControlsLoaded = true;
+        Current.Resources.MergedDictionaries.Insert(0, new Microsoft.UI.Xaml.Controls.XamlControlsResources());
+    }
+
+    /// <summary>Lazily merges <c>PlayerControls.xaml</c> before any playback, menu, rail, or overlay surface realizes.</summary>
+    internal static void EnsurePlayerStylesLoaded()
+    {
+        EnsureXamlControlsLoaded();
+        if (s_playerStylesLoaded)
+        {
+            return;
+        }
+        s_playerStylesLoaded = true;
+        Current.Resources.MergedDictionaries.Add(
+            new ResourceDictionary { Source = new Uri("ms-appx:///Theme/PlayerControls.xaml") });
+    }
+
+    /// <summary>Lazily merges <c>SettingsControls.xaml</c> before any Settings or control-heavy deferred overlay realizes.</summary>
     internal static void EnsureSettingsControlsLoaded()
     {
+        EnsurePlayerStylesLoaded();
         if (s_settingsControlsLoaded)
         {
             return;
@@ -134,11 +204,31 @@ public partial class App : Application
             return;
         }
 
+        if (PerfLog.UseDefaultSettings)
+        {
+            Settings.Set(SettingKeys.TourSeen, true);
+            Settings.Set(SettingKeys.RememberWindowSize, false);
+            if (!string.IsNullOrEmpty(PerfLog.HwdecOverride))
+            {
+                Settings.Set(SettingKeys.HardwareDecoding, PerfLog.HwdecOverride);
+            }
+            if (!string.IsNullOrEmpty(PerfLog.PresetOverride))
+            {
+                Settings.Set(SettingKeys.QualityPreset, PerfLog.PresetOverride);
+            }
+            if (!string.IsNullOrEmpty(PerfLog.CustomMpvOverride))
+            {
+                Settings.Set(SettingKeys.CustomMpvOptions, PerfLog.CustomMpvOverride.Replace(';', '\n'));
+            }
+        }
+
         PreloadStartupState();
+        WaitForStartupState();
         var window = new MainWindow();
         PerfLog.Mark("window_created_ms");
         _window = window;
-        RestorePlacement(window, s_windowLoaded);
+        RestorePlacement(window);
+        PerfLog.Mark("placement_ms");
 
         string? launchPath = LaunchPath(args);
         lock (RedirectGate)
@@ -157,17 +247,19 @@ public partial class App : Application
             window.OpenWhenReady(path);
         }
         window.Activate();
-
-        // Defer non-critical state loads until after first activation so they don't compete for disk/thread-pool before first frame.
-        _ = Task.Run(Recents.Load);
-        _ = Task.Run(Resume.Load);
-        _ = Task.Run(Clips.Load);
     }
 
-    // Both files are a few bytes and normally read by now; if not, the default size beats a slow start.
-    private static void RestorePlacement(MainWindow window, Task windowLoaded)
+    // Fast-path: when preload already finished (normal case), returns immediately with zero waits or allocations.
+    // Waiting before MainWindow creation ensures saved Theme/LookMode apply on frame 0 with zero cold-launch flash.
+    private static bool WaitForStartupState()
     {
-        if (Task.WaitAll([SettingsLoaded, windowLoaded], RestoreWait)
+        Task load = s_startupLoad;
+        return load.IsCompletedSuccessfully || load.Wait(RestoreWait);
+    }
+
+    private static void RestorePlacement(MainWindow window)
+    {
+        if (WaitForStartupState()
             && Settings.Current.RememberWindowSize
             && WindowState.Saved is { } saved)
         {
@@ -175,30 +267,155 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// Any thread: another launch was handed to this window (Open in the running window). Opens its file, if it
-    /// has one, and brings the window to the front.
-    /// </summary>
-    public static void OnRedirectedActivation(AppActivationArguments arguments)
+    private sealed class PendingHandoff(Guid launchId, long deadlineTickMs)
     {
-        string? path = LaunchPath(arguments);
+        public Guid LaunchId { get; } = launchId;
+        public long DeadlineTickMs { get; } = deadlineTickMs;
+        public TaskCompletionSource<bool> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Claimed;
+        public bool Cancelled;
+    }
+
+    private static bool RecordHandledLaunchIdLocked(Guid launchId)
+    {
+        if (!s_handledLaunchIds.Add(launchId))
+        {
+            return false;
+        }
+        s_handledLaunchOrder.Enqueue(launchId);
+        while (s_handledLaunchOrder.Count > MaxHandledLaunchIds)
+        {
+            s_handledLaunchIds.Remove(s_handledLaunchOrder.Dequeue());
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// UI thread: called when the main window begins closing so single-instance readiness is withdrawn before
+    /// DispatcherQueue teardown while the primary mutex stays held until process teardown finishes.
+    /// </summary>
+    internal static void OnMainWindowClosing()
+    {
+        RejectPendingHandoffs();
+        SingleInstance.WithdrawReadiness();
+    }
+
+    /// <summary>
+    /// Any thread: marks the app closing and immediately rejects any unclaimed queued single-instance handoffs
+    /// that have not yet run on the UI thread, so waiting secondary launches receive a NACK without stalling.
+    /// </summary>
+    internal static void RejectPendingHandoffs()
+    {
+        List<PendingHandoff>? pending = null;
         lock (RedirectGate)
         {
+            s_closing = true;
+            s_window = null;
+            s_queue = null;
+            if (s_pendingHandoffs.Count > 0)
+            {
+                pending = new List<PendingHandoff>(s_pendingHandoffs.Count);
+                foreach (PendingHandoff item in s_pendingHandoffs)
+                {
+                    if (!item.Claimed)
+                    {
+                        item.Cancelled = true;
+                        pending.Add(item);
+                    }
+                }
+                s_pendingHandoffs.Clear();
+            }
+        }
+        if (pending is not null)
+        {
+            foreach (PendingHandoff item in pending)
+            {
+                item.Completion.TrySetResult(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Any thread: another launch handed a media path (or empty focus request) over a dedicated per-launch pipe.
+    /// Resolves <c>true</c> only when the UI thread atomically claims the handoff before <paramref name="deadlineTickMs"/>
+    /// and <paramref name="ct"/> (or deduplicates a retry with the same <paramref name="launchId"/>); claim and expiry
+    /// are strictly mutually exclusive under <see cref="RedirectGate"/>.
+    /// </summary>
+    internal static async Task<bool> OnRedirectedPathAsync(Guid launchId, string? path, long deadlineTickMs, CancellationToken ct)
+    {
+        PendingHandoff pending;
+        lock (RedirectGate)
+        {
+            if (s_closing || ct.IsCancellationRequested || Environment.TickCount64 >= deadlineTickMs)
+            {
+                return false;
+            }
+            if (s_handledLaunchIds.Contains(launchId))
+            {
+                return true;
+            }
             if (s_window is not { } window || s_queue is not { } queue)
             {
+                RecordHandledLaunchIdLocked(launchId);
                 s_earlyPath = path;
                 s_earlyActivation = true;
-                return;
+                return true;
             }
-            queue.TryEnqueue(() =>
+            pending = new PendingHandoff(launchId, deadlineTickMs);
+            s_pendingHandoffs.Add(pending);
+            bool enqueued = queue.TryEnqueue(() =>
             {
-                if (path is not null)
+                bool shouldOpen;
+                lock (RedirectGate)
                 {
-                    window.OpenWhenReady(path);
+                    s_pendingHandoffs.Remove(pending);
+                    if (pending.Cancelled
+                        || ct.IsCancellationRequested
+                        || Environment.TickCount64 >= pending.DeadlineTickMs
+                        || s_closing
+                        || window.IsClosed)
+                    {
+                        pending.Cancelled = true;
+                        pending.Completion.TrySetResult(false);
+                        return;
+                    }
+                    pending.Claimed = true;
+                    shouldOpen = RecordHandledLaunchIdLocked(launchId);
                 }
-                window.BringToFront();
+                if (shouldOpen)
+                {
+                    if (path is not null)
+                    {
+                        window.OpenWhenReady(path);
+                    }
+                    window.BringToFront();
+                }
+                pending.Completion.TrySetResult(true);
             });
+            if (!enqueued)
+            {
+                pending.Cancelled = true;
+                s_pendingHandoffs.Remove(pending);
+                return false;
+            }
         }
+
+        using CancellationTokenRegistration reg = ct.Register(static state =>
+        {
+            var item = (PendingHandoff)state!;
+            lock (RedirectGate)
+            {
+                if (item.Claimed)
+                {
+                    return;
+                }
+                item.Cancelled = true;
+                s_pendingHandoffs.Remove(item);
+            }
+            item.Completion.TrySetResult(false);
+        }, pending);
+
+        return await pending.Completion.Task.ConfigureAwait(false);
     }
 
     /// <summary>Any thread: runs <paramref name="action"/> on the UI thread; dropped if the window is gone.</summary>
@@ -210,27 +427,26 @@ public partial class App : Application
     /// <summary>UI thread: closes Settings and shows the first-run tour again (Settings › About).</summary>
     public static void ShowTour() => s_window?.ShowTour();
 
-    private static string? LaunchPath(AppActivationArguments arguments)
+    /// <summary>The media file the app was started with: a file activation (double-click) or a command-line argument.</summary>
+    private static string? LaunchPath(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
-        try
+        // Fast path for unpackaged launches (ADR-0017): check direct args/command line before touching WinRT AppLifecycle.
+        string[] cmdArgs = Environment.GetCommandLineArgs();
+        string? direct = LaunchArguments.FirstMediaPath(LaunchArguments.Split(args.Arguments))
+            ?? LaunchArguments.FirstMediaPath(cmdArgs.Skip(1));
+        if (direct is not null)
         {
-            return arguments.Data switch
-            {
-                Windows.ApplicationModel.Activation.IFileActivatedEventArgs files =>
-                    LaunchArguments.FirstMediaPath(files.Files.Select(f => f.Path)),
-                Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs launch =>
-                    LaunchArguments.FirstMediaPath(LaunchArguments.Split(launch.Arguments)),
-                _ => null,
-            };
+            return direct;
         }
-        catch (Exception)
+        if (string.IsNullOrWhiteSpace(args.Arguments) && cmdArgs.Length <= 1)
         {
             return null;
         }
+        return TryGetFileActivationPath();
     }
 
-    /// <summary>The media file the app was started with: a file activation (double-click) or a command-line argument.</summary>
-    private static string? LaunchPath(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    internal static string? TryGetFileActivationPath()
     {
         try
         {
@@ -242,10 +458,8 @@ public partial class App : Application
         }
         catch (Exception)
         {
-            // Fall back to the command line below.
+            // Ignore when AppLifecycle activation info is unavailable.
         }
-        // Unpackaged launches can arrive with empty Arguments, so the process command line is the fallback.
-        return LaunchArguments.FirstMediaPath(LaunchArguments.Split(args.Arguments))
-            ?? LaunchArguments.FirstMediaPath(Environment.GetCommandLineArgs().Skip(1));
+        return null;
     }
 }

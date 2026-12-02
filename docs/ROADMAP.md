@@ -2,9 +2,10 @@
 
 ## Where things stand
 
-- Latest release: **1.1.0** (2026-11-26), completing all v1.1.0 passes (Passes 12–16 and 19–22).
+- Latest release: **1.2.0** (2026-12-02), completing the v1.2 Perfection & Optimisation Cycle (Passes 23–28).
+- **v1.2.0 shipped scope:** Pass 23 (Profiling Harness v2, startup surgery, deferred XAML/store/libmpv loading), Pass 24 (GPU frame-pacing spike elimination, pre-warmed blur shaders, 30% playback memory diet), Pass 25 (71-shot full-matrix visual/contrast/HiDPI/accessibility polish), Pass 26 (`MainPage` decomposition, embedded hardened `WatchPage.html`, native disposal hygiene), Pass 27 (edge-case resilience, long-path media, audio hot-unplug fallback, 4K HEVC hover-scrub hardening, soak tests), and Pass 28 (Native AOT benchmarks & packaging verification, single-flight stores, named-pipe single-instance handoff, Win32 Job Object subprocess isolation).
 - **v1.1.0 shipped scope:** Pass 12 (Light/OLED/Native themes, bar customisation, Phone streaming v2, UI polish), Passes 13–16 (Queue/Playlist, 10-band EQ & audio mixer, smart & dual subtitles + transcript, SponsorBlock & live DVR), Pass 19 (FlaUI E2E suite), Pass 20 (.NET 10 + global SMTC), Pass 21 (GPU timing, XAML/render/caching performance), and Pass 22 (hover scrub previews, audio device switcher, chapter jump menu, Home 3-card Recents grid).
-- **Deferred to v1.2+:** Pass 17 (10-bit HDR10, except 17.4 GPU frame-time diagnostics shipped in Pass 21) and Pass 18 (PvP dual-clip comparison & annotations).
+- **Deferred to v1.3+:** Pass 17 (10-bit HDR10, except 17.4 GPU frame-time diagnostics shipped in Pass 21) and Pass 18 (PvP dual-clip comparison & annotations).
 - Work happens on `dev`. `master` moves only through a PR from `dev` that the owner merges.
 - 1.1.0-preview.1 looked for updates in a repository that doesn't exist, so anyone on it installs preview.2 by hand once.
 
@@ -487,6 +488,93 @@ Strict measurable targets: `<250 ms` Native AOT cold start, `0` dropped frames a
 | 22.4 | Home screen & Recents upgrade *(mockup-gated)*: Review wireframes comparing subtle enhanced recent rows vs minimalist card grid against Aether's design principles, then add cached video thumbnails and thin resume progress bars to Recents. (Shipped Option B minimalist 3-card 16:9 glass grid with disk-cached thumbnails, duration badge, and thin resume hairline.) | M | **Done** |
 
 **Pass 22 means:** Everyday desktop player conveniences — hover scrub previews, in-app audio device switching, chapter quick-jump, and visual recents — delivered without compromising Aether's minimalist shell.
+
+---
+
+### Pass 23 (A1): Profiling Harness v2 & Startup Surgery (v1.2.0)
+
+*Depends on: Clean `master` (`v1.1.0`). Targets: Warm ReadyToRun `window_shown_ms < 260 ms` (down from 347 ms; Native AOT `< 220 ms`), Release JIT `window_shown_ms < 390 ms` (down from 514 ms), idle private RAM `< 55 MB` (down from 64–70 MB).*
+
+| # | Task | Effort | Status |
+|:---|:---|:---:|:---:|
+| 23.1 | Profiling harness v2: upgrade `PerfLog` and `tools/measure-performance.ps1` to capture phase-level startup timings (`main_ms`, `app_ctor_ms`, `window_created_ms`, `placement_ms`, `first_frame_ms`), steady-state GPU frame-time percentiles (`p50`, `p95`, `p99`, `max`, separating frame #1 cold init from steady-state), and idle/playback working-set & private-bytes snapshots. | M | **Done** (`GpuFrameTimeAccumulator` zero-alloc ring buffer in `Aether.Core.Interop`, QPC phase-level `PerfLog`, upgraded `tools/measure-performance.ps1`, 8 unit tests in `GpuFrameTimeAccumulatorTests`) |
+| 23.2 | `DesignTokens.xaml` surgery: audit `src/Aether.App/Theme/DesignTokens.xaml`, prune unused/legacy token aliases, verify token test coverage, and split non-startup styles/templates out of `App.xaml`'s startup path so only Home + Window chrome tokens parse before first frame. | M | **Done** (Pruned 33 dead legacy token aliases, split lazy `Theme/PlayerControls.xaml`, moved Settings-only styles to `SettingsControls.xaml`, deferred `XamlControlsResources`, reverse-order `ThemeTokens` lookup, self-contained `RecentRow.xaml`) |
+| 23.3 | Lazy startup singletons & placement fast-path: convert non-critical static stores in `App.xaml.cs` (`ClipShelf`, `ClipExportService`, `ResumeStore`, `ShortcutSettings`) to lazy/on-demand initialization off the UI startup critical path; optimize window-placement loading so `RestorePlacement` never stalls cold start when fast-path cached bounds exist. | M | **Done** (All 7 static stores `Lazy<T>`, named-mutex `SingleInstance` fast path, lazy Velopack & `libmpv-2.dll` load, 25 ms placement fast-path, deferred `MainWindow` non-client/SMTC/refresh/taskbar/HTTP setup) |
+| 23.4 | `MainPage.xaml` deferred realization audit: audit `MainPage.xaml` for any remaining eagerly realized controls not visible on initial Home or video-launch frame and defer them with `x:Load="False"`. | S | **Done** (Deferred 14 remaining elements including `VideoSurface`, `Osd`, `Rail`, `RailHandle`, `RecentsPanel`, `SettingsHost`; lazy code-built flyouts; eliminated eager D3D11/DXGI spin-up on idle Home) |
+| 23.5 | Startup verification & baseline capture: run Release x64 build (`-warnaserror`), full non-UI tests, FlaUI `SmokeTests`, and record before/after metrics in `docs/reviews/v1.2-perfection-baseline.md`. | S | **Done** (ReadyToRun warm median **242.1 ms** vs 347 ms v1.1.0 / 372.9 ms pre-pass; Release JIT **350.7 ms** vs 514 ms / 629.0 ms; idle private RAM **48.2 MB** JIT / **52.9 MB** R2R; 2,072 non-UI + 6 FlaUI UI tests + 18/18 `--visual-audit` shots green) |
+
+**Pass 23 means:** Granular phase-level startup and percentile GPU profiling, with noticeably snappier cold start and leaner idle memory.
+
+---
+
+### Pass 24 (A2): GPU Frame-Pacing Spikes & Playback Memory Diet (v1.2.0)
+
+*Depends on: Pass 23 (A1). Targets: `0` dropped frames at 1080p60/1080p120/4K with blur active, steady-state GPU `p99 < 8 ms`, zero mid-playback GPU spikes `> 20 ms` (excluding frame #1 cold init), playback private RAM `< 280 MB` (≥20% drop from 325–386 MB).*
+
+| # | Task | Effort | Status |
+|:---|:---|:---:|:---:|
+| 24.1 | GPU spike instrumentation: instrument `MpvRenderLoop`, `AngleBridge`, `DxgiPresenter`, and `BackdropBlurPass` (opt-in under `PerfLog`) to pinpoint every `> 16 ms` GPU spike source (cold ANGLE shader compile, first-frame upload, swapchain `ResizeBuffers`, blur target reallocation, or `D3D11GpuTimer` stall). | M | **Done** (`GpuFrameFlags` / `GpuSpikeReport` opt-in spike attribution in `GpuFrameTimeAccumulator`, `MpvRenderLoop`, `AngleMpvRenderBackend`, `BackdropBlurPass`, `PerfLog`, and `tools/measure-performance.ps1` with `-DefaultSettings`) |
+| 24.2 | Eliminate mid-playback GPU spikes: amortize/pre-warm shader compilation cleanly, audit `ResizeInterval` and capacity-rounded blur target growth, and verify zero allocations and zero blocking stalls on the render thread. | M | **Done** (`MPV_RENDER_PARAM_ADVANCED_CONTROL` + `NEXT_FRAME_INFO` interruptible `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` pacing before `D3D11GpuTimer` bracket with `BLOCK_FOR_TARGET_TIME=0`, first-video-frame timing anchor, and `BackdropBlurPass.Prewarm()` — GPU p99 **4.31 ms** / **3.79 ms** `d3d11va`, **0** spikes `> 16 ms` / `> 20 ms`, **0** mid-playback blur allocs) |
+| 24.3 | Playback memory footprint diet: inspect mpv backbuffer/demuxer defaults and `d3d11va` surface pool sizing; audit `SeekThumbnailService` (strictly lazy on hover, bounded LRU, prompt disposal on close/idle), `RecentThumbnailCache` decoded sizing/retention during playback, and verify `Aether.Server.LanHost` allocates nothing until streaming is enabled. | M | **Done** (`fbo-format=rgba8` on efficient/balanced, 64 MiB cache / cache÷4 backbuffer, bounded lavc threads & hwdec extra frames, 5 s idle `VideoFrameCache.ReleaseStorage()`, `LocalThumbnailDecoder` immediate teardown on `Reset()` + 20 s idle timeout, lazy `RecentThumbnailCache` `HttpClient`, Home Recents release on playback — private RAM **243.8 MB** R2R / **240.3 MB** JIT, **−30.0%**) |
+| 24.4 | Frame-pacing & disposal guards: add unit/benchmark assertions guarding steady-state frame pacing and resource disposal, and log updated playback benchmarks in `docs/reviews/v1.2-perfection-baseline.md`. | S | **Done** (`GpuFrameTimeAccumulatorTests`, `MpvRenderLoopTests`, `LocalThumbnailDecoderMpvTests`, `MpvContextTests`, `MpvSettingsMapTests`, `SettingsStoreTests`; 2,081 non-UI + 6/6 silent FlaUI tests green; benchmarks logged in `docs/reviews/v1.2-perfection-baseline.md`) |
+
+**Pass 24 means:** Rock-solid frame pacing free of mid-playback GPU hitches and a measurably leaner playback memory footprint.
+
+---
+
+### Pass 25 (A3): Full-Matrix Visual, Motion & Accessibility Perfection (v1.2.0)
+
+*Depends on: Pass 23 (A1). Gate: `--visual-audit` reports `0` layout/overlap violations across full matrix, independent visual QA sign-off, FlaUI suite green.*
+
+| # | Task | Effort | Status |
+|:---|:---|:---:|:---:|
+| 25.1 | Full-matrix `--visual-audit`: extend `MainPage.VisualAudit.cs` to capture and verify telemetry across 3 Themes (Dark, Light, OLED) × 2 Look Modes (Aether Frosted Glass, Windows Native) × 3 Breakpoints (Compact `640×400`, Standard `1280×720`, Wide/Fullscreen + PiP `400×225`) across all Home, Playing, flyout, drawer, dialog, Settings, and Tour surfaces. | M | **Done** (71-shot matrix in `MainPage.VisualAudit.cs` with `LookMode`, `WindowMode`, full-`Osd` popup overlap check, window/Settings overflow telemetry, and exact 0-px shell-to-video registration; `0` failed/blank/overlap/overflow violations) |
+| 25.2 | Visual defect & contrast polish: fix every overlap, clipping, contrast ratio (`>= 4.5:1` for text), corner-radius mismatch, and backdrop-blur sync defect surfaced by `manifest.json` and screenshot review. | M | **Done** (Compact `640×400` Home & Settings responsive layout fixes, Tour `Osd` clearance, context-menu transport suppression, `>= 4.5:1` WCAG secondary/bar/selected-row/PiP contrast tokens & tests, Light Home footer contrast, Native 8 px Home action corners; independent Sol visual QA **APPROVED**) |
+| 25.3 | Accessibility, motion & HiDPI polish: give Settings section list items proper UIA accessible names (stop Narrator reading `Aether_App.Settings.SettingsSection`), audit full keyboard-only traversal (`Tab`, `Shift+Tab`, `Esc`, arrow keys) with zero focus traps and crisp focus visuals, verify zero white/black flash on launch/open/theme/fullscreen transitions, and verify `100%`–`200%` HiDPI alignment and taskbar icons. | M | **Done** (`SettingsSection`/`PlaylistDrawerRow`/`TranscriptRow` accessible names + `ContainerContentChanging` UIA wiring + FlaUI assertion, focus visuals & focus entry/restoration, zero-flash DWM dark mode/OLED/letterbox ordering, edge-based `DipRectToClientPixels` caption regions & explicit `WM_DPICHANGED` taskbar DPI pass-through; 2,092 non-UI + 6/6 FlaUI tests green) |
+
+**Pass 25 means:** Pixel-consistent visuals across every theme, look mode, and window size, with complete keyboard traversal and clean screen-reader announcements.
+
+---
+
+### Pass 26 (A4): Architecture Cleanup & Codebase Hygiene (v1.2.0)
+
+*Depends on: Pass 25 (A3). Gate: Release x64 `-warnaserror` clean, full non-UI tests green, zero behavioral regressions.*
+
+| # | Task | Effort | Status |
+|:---|:---|:---:|:---:|
+| 26.1 | `MainPage` cluster simplification: decompose overly dense responsibilities in `MainPage.xaml.cs` and its partials into cohesive, testable coordinators where it genuinely simplifies state ownership (no ceremonial `*Manager`/`*Helper` wrappers). | M | **Done** (Slimmed `MainPage.xaml.cs` by **−62.5%** from 107 KB / 3,039 lines to 40 KB / 1,116 lines across 6 cohesive partials — `Engine`, `OpenUrl`, `Home`, `Volume`, `Chrome`, `OpenAndDrop` — plus extracted unit-tested `StreamFailureMessages` and `VideoViewportFit`) |
+| 26.2 | `WatchPage.cs` audit: review `Aether.Server.LanHost/WatchPage.cs` for clean separation or embedded resource packaging, mobile touch/layout polish, CSP/security headers, and zero dead CSS/JS. | S | **Done** (Moved inline HTML/CSS/JS into embedded `WatchPage.html` with pre-compiled single-pass substitution preventing placeholder injection, polished mobile touch/safe-area/landscape/focus CSS & JS, tightened CSP & security headers across all Kestrel endpoints, and expanded `ServerTests`) |
+| 26.3 | Invariant & hygiene sweep: verify zero `[DllImport]` (only `[LibraryImport]`), zero managed delegates passed to libmpv, zero `ProcessStartInfo.Arguments` concatenation (only `ArgumentList`), clean `IDisposable`/COM/`SafeHandle` disposal on every native wrapper, and prune dead code, obsolete comments, and unused `Resources.resw` / `DesignTokens.xaml` entries. | M | **Done** (Verified `0` `[DllImport]`, `0` managed libmpv delegates, `0` `.Arguments` concatenations; fixed native disposal/lifecycle gaps in `AngleBridge`, `DxgiPresenter`, `VideoFrameCache`, `BackdropBlurPass`, `LocalThumbnailDecoder`, and `MainPage`; pruned dead keys/tokens/methods; 2,114 non-UI + 6/6 FlaUI tests green) |
+
+**Pass 26 means:** A cleaner, leaner, strictly invariant-compliant codebase ready for long-term maintenance and reuse.
+
+---
+
+### Pass 27 (A5): Edge-Case Hardening & Soak Stress Testing (v1.2.0)
+
+*Depends on: Pass 24 (A2), Pass 26 (A4). Gate: all unit + stress + FlaUI tests pass 3 consecutive clean runs with zero flakes and zero orphan processes.*
+
+| # | Task | Effort | Status |
+|:---|:---|:---:|:---:|
+| 27.1 | Resilience & soak test suite: add unit and FlaUI soak tests covering rapid open/close/next/previous queue switching, rapid seek-bar scrubbing, rapid PiP ↔ Fullscreen ↔ Settings ↔ Theme/Look transitions, engine restart mid-playback/mid-stream/at EOF, audio endpoint hot-unplug fallback, difficult media (rotated `90°`/`270°`, VFR, audio-only, missing audio, Unicode & `>260`-char paths, corrupt/truncated containers), and yt-dlp timeout/offline/cancel with zero orphan child processes. | L | **Done** (`EdgeCaseResilienceTests`, `DifficultMediaMpvTests`, `StreamProcessTreeResilienceTests`, `ClipExportProcessTreeTests`, `SoakAndResilienceUiTests`) |
+| 27.2 | Hover-scrub stress hardening: stress-test `SeekThumbnailService` under rapid mouse sweeps on high-bitrate 4K / HEVC / AV1 clips and enforce aggressive stale-request cancellation so rapid scrubbing never queues stale decodes or hitches UI. | M | **Done** (Monotonic `_requestVersion` + immediate `MpvContext.Wakeup()` abort checks across seek/render/copy/emit, `SeekBar.PreviewClosed` cancellation, 4K HEVC rapid-sweep stress test in `LocalThumbnailDecoderMpvTests`) |
+| 27.3 | Race, leak & flake fixes: fix every race condition, resource leak, or crash uncovered by the stress suite and verify 3 consecutive clean test runs. | M | **Done** (Fixed stale seek carry-over on open/stop, EOF engine restart carry-over & spurious `FileEnded`/`LoopRestart`, unavailable/hot-unplugged audio device fallback to `auto`, `<longPathAware>` + `MediaPaths` `\\?\` normalization, warm-core file-switch / audio-only / rotated-portrait thumbnail bugs, and process-tree exit/partial cleanup; **3/3 consecutive clean runs**: 2,134 non-UI + 8/8 FlaUI tests, 0 orphans) |
+
+**Pass 27 means:** Battle-tested stability under hostile inputs, rapid state transitions, and extended stress runs with zero leaks or orphan processes.
+
+---
+
+### Pass 28 (A6): Native AOT Verification, Benchmark Report & Pre-Merge Gate (v1.2.0)
+
+*Depends on: Passes 23–27. Gate: full performance report, packaging verification, independent pre-PR diff review, and `pre-merge-gate` clean.*
+
+| # | Task | Effort | Status |
+|:---|:---|:---:|:---:|
+| 28.1 | Full performance suite & report: run `tools/measure-performance.ps1` for Release JIT, ReadyToRun portable, and `-NativeAot` (when MSVC Build Tools are available locally, else verify AOT/trim analyzers cleanly) and publish complete before/after comparison tables in `docs/reviews/v1.2-perfection-baseline.md`. | M | **Done** (True even-count warm median `first_frame_ms`: **354.2 ms** JIT, **250.9 ms** R2R, **172.4 ms** Native AOT; idle private RAM **47.6 / 51.7 / 43.6 MB**; playback GPU p99 **4.19 / 4.04 / 3.41 ms**, `0/0` spikes on JIT & R2R, 1 external `#860` OS preemption spike on AOT run; playback private RAM **244.3 / 246.5 / 235.9 MB**; full tables in `docs/reviews/v1.2-perfection-baseline.md`) |
+| 28.2 | Standalone packaging verification: verify `tools/package-standalone.ps1` end-to-end (portable zip, installer inputs, `resources.pri`, native DLLs, `yt-dlp` SHA-256 verification). | S | **Done** (Fixed `vswhere.exe` PATH lookup for `-NativeAot` and `-SkipZip` wiring in `tools/package-standalone.ps1`; verified both ReadyToRun portable zip `186.72 MB` and Native AOT portable zip `149.37 MB` / native exe `27.83 MB`, `resources.pri`, native DLLs, `yt-dlp 2026.07.04` SHA-256, and 6/6 AOT `--visual-audit` smoke shots) |
+| 28.3 | Independent pre-PR review & `pre-merge-gate`: run the full `pre-merge-gate` checklist (Release build, non-UI tests, FlaUI UI tests, roadmap/changelog consistency, authorship audit) and address all Critical/High/Medium findings from independent pre-PR diff review. | M | **Done** (Independent pre-PR diff review **APPROVED** with `0` Critical/High/Medium remaining after single-flight store loading, worker-owned `LocalThumbnailDecoder` teardown, per-launch named-pipe single-instance handoff + deadline/dedup + install-gate locking, `CREATE_SUSPENDED` + `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` Win32 Job Objects, generation-guarded `ClipExportService` pre-warm, and `MediaPaths` normalization; clean Release x64 `--no-incremental -warnaserror` `0` warnings, **2,152** non-UI + **8/8** FlaUI tests green, `-NativeAot` verified) |
+
+**Pass 28 means:** Verified v1.2 perfection metrics, clean packaging, zero review blockers, and a PR-ready `perf/v1.2-perfection` branch awaiting owner approval.
 
 ---
 

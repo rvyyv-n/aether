@@ -14,40 +14,66 @@ public sealed class DefaultProcessRunner : IProcessRunner
     public async Task<ProcessRunResult> RunAsync(ProcessStartInfo startInfo, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(startInfo);
+        ct.ThrowIfCancellationRequested();
 
-        using var process = new Process { StartInfo = startInfo };
+        ProcessJobObject process;
         try
         {
-            if (!process.Start())
-            {
-                throw new InvalidOperationException(string.Concat("Failed to start process: ", startInfo.FileName));
-            }
+            process = ProcessJobObject.Start(startInfo);
         }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or FileNotFoundException)
+        catch (Exception ex) when (ex is FileNotFoundException or System.ComponentModel.Win32Exception { NativeErrorCode: 2 or 3 })
         {
             throw new StreamResolutionException(StreamFailureReason.YtDlpMissing, "yt-dlp executable was not found.", inner: ex);
         }
 
-        try
+        using (process)
         {
-            Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
-            Task<string> stderrTask = process.StandardError.ReadToEndAsync(ct);
-
-            await Task.WhenAll(stdoutTask, stderrTask, process.WaitForExitAsync(ct)).ConfigureAwait(false);
-
-            return new ProcessRunResult(process.ExitCode, await stdoutTask.ConfigureAwait(false), await stderrTask.ConfigureAwait(false));
-        }
-        catch (OperationCanceledException)
-        {
+            Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+            Task<string> stderrTask = process.StandardError.ReadToEndAsync();
             try
             {
-                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync(ct).ConfigureAwait(false);
+                string stdout = await stdoutTask.WaitAsync(ct).ConfigureAwait(false);
+                string stderr = await stderrTask.WaitAsync(ct).ConfigureAwait(false);
+                return new ProcessRunResult(process.ExitCode, stdout, stderr);
             }
-            catch (Exception)
+            catch (OperationCanceledException)
             {
-                // Process may have already exited
+                process.Terminate();
+                try
+                {
+                    using var exitCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await process.WaitForExitAsync(exitCts.Token).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // Best effort wait for process-tree teardown.
+                }
+                Task observeOut = ObservePipeAsync(stdoutTask);
+                Task observeErr = ObservePipeAsync(stderrTask);
+                try
+                {
+                    using var drainCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await Task.WhenAll(observeOut, observeErr).WaitAsync(drainCts.Token).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // Best effort wait for inherited pipe closure after job termination.
+                }
+                throw;
             }
-            throw;
+        }
+    }
+
+    private static async Task ObservePipeAsync(Task<string> pipeTask)
+    {
+        try
+        {
+            await pipeTask.ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Pipe closed when the process tree was terminated.
         }
     }
 }

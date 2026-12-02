@@ -131,6 +131,26 @@ public sealed class BackdropSource
     }
 
     /// <summary>
+    /// True if any backdrop slot is active with non-zero opacity and a non-empty region at <paramref name="timestamp"/>.
+    /// Zero-allocation read-only check for idle resource release on the render thread.
+    /// </summary>
+    public bool HasActiveFrames(long timestamp)
+    {
+        lock (_lock)
+        {
+            for (int i = 0; i < _slots.Length; i++)
+            {
+                ref readonly Slot s = ref _slots[i];
+                if (s.Active && !s.Region.IsEmpty && OpacityAt(in s, timestamp) > 0f)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Render thread. Writes the frames to draw at <paramref name="timestamp"/> into <paramref name="frames"/>
     /// (at least <see cref="SlotCount"/> long) and returns how many: a slot that is off, fully faded out or
     /// has no card adds none.

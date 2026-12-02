@@ -20,6 +20,8 @@ public sealed class MpvRenderContextHandle : SafeHandle
         SetHandle(renderContext);
     }
 
+    internal nint CorePointer => _core.DangerousGetHandle();
+
     public override bool IsInvalid => handle == IntPtr.Zero;
 
     protected override bool ReleaseHandle()
@@ -50,6 +52,7 @@ public sealed unsafe class MpvRenderContext : IDisposable
     private readonly MpvRenderParamBlock _renderParams;
     private readonly MpvOpenGLFbo* _fbo;
     private readonly int* _flipY;
+    private readonly int* _blockForTargetTime;
     private readonly MpvSwSize* _swSize;
     private readonly nuint* _swStride;
     private readonly int _swPointerIndex;
@@ -80,10 +83,11 @@ public sealed unsafe class MpvRenderContext : IDisposable
         }
         else
         {
-            // Preallocated once: each frame only rewrites the FBO size and flip flag in place.
-            _renderParams = new MpvRenderParamBlock(paramCapacity: 2, payloadCapacity: 64);
+            // Preallocated once: each frame only rewrites the FBO size, flip flag, and blocking mode in place.
+            _renderParams = new MpvRenderParamBlock(paramCapacity: 3, payloadCapacity: 64);
             _fbo = _renderParams.Add(MpvRenderParamType.OpenGLFbo, default(MpvOpenGLFbo));
             _flipY = _renderParams.Add(MpvRenderParamType.FlipY, 0);
+            _blockForTargetTime = _renderParams.Add(MpvRenderParamType.BlockForTargetTime, 1);
             _swPointerIndex = -1;
         }
     }
@@ -155,13 +159,15 @@ public sealed unsafe class MpvRenderContext : IDisposable
             throw new ArgumentNullException(nameof(getProcAddress));
         }
 
-        using var create = new MpvRenderParamBlock(paramCapacity: 2, payloadCapacity: 64);
+        using var create = new MpvRenderParamBlock(paramCapacity: 3, payloadCapacity: 64);
         create.AddString(MpvRenderParamType.ApiType, "opengl"u8);
         create.Add(MpvRenderParamType.OpenGLInitParams, new MpvOpenGLInitParams
         {
             GetProcAddress = getProcAddress,
             GetProcAddressContext = getProcAddressContext,
         });
+        // Advanced control exposes NEXT_FRAME_INFO so the render loop can pace target_time outside the GPU timer.
+        create.Add(MpvRenderParamType.AdvancedControl, 1);
         return Create(mpv, create, "opengl", updateEvent);
     }
 
@@ -179,13 +185,49 @@ public sealed unsafe class MpvRenderContext : IDisposable
     public MpvRenderUpdateFlags Update() => (MpvRenderUpdateFlags)MpvApi.RenderContextUpdate(Ctx);
 
     /// <summary>
+    /// Queries <c>MPV_RENDER_PARAM_NEXT_FRAME_INFO</c> on the current frame. Zero allocations.
+    /// Returns false if unavailable (e.g. non-advanced-control context).
+    /// </summary>
+    public bool TryGetNextFrameInfo(out MpvRenderFrameInfo info)
+    {
+        nint ctx = Ctx;
+        MpvRenderFrameInfo local = default;
+        var param = new MpvRenderParam
+        {
+            Type = MpvRenderParamType.NextFrameInfo,
+            Data = (nint)(&local),
+        };
+        if (MpvApi.RenderContextGetInfo(ctx, param) < 0)
+        {
+            info = default;
+            return false;
+        }
+        info = local;
+        return true;
+    }
+
+    /// <summary>Current mpv clock in microseconds (<c>mpv_get_time_us</c>). Zero allocations.</summary>
+    public long GetTimeMicroseconds()
+    {
+        _ = Ctx;
+        return MpvApi.GetTimeMicroseconds(_handle.CorePointer);
+    }
+
+    /// <summary>Current mpv clock in nanoseconds (<c>mpv_get_time_ns</c>, matching <c>mpv_render_frame_info.target_time</c> on libmpv 2.x). Zero allocations.</summary>
+    public long GetTimeNanoseconds()
+    {
+        _ = Ctx;
+        return MpvApi.GetTimeNanoseconds(_handle.CorePointer);
+    }
+
+    /// <summary>
     /// Renders the current video frame into GL framebuffer <paramref name="fbo"/> (0 = the current
     /// draw surface). No allocation; returns the mpv error code (negative on failure).
     /// </summary>
-    public int RenderOpenGL(int fbo, int width, int height, bool flipY)
+    public int RenderOpenGL(int fbo, int width, int height, bool flipY, bool blockForTargetTime = true)
     {
         nint ctx = Ctx;
-        if (_fbo == null || _flipY == null)
+        if (_fbo == null || _flipY == null || _blockForTargetTime == null)
         {
             throw new InvalidOperationException("RenderOpenGL requires an 'opengl' render context.");
         }
@@ -194,6 +236,7 @@ public sealed unsafe class MpvRenderContext : IDisposable
         _fbo->Height = height;
         _fbo->InternalFormat = 0;
         *_flipY = flipY ? 1 : 0;
+        *_blockForTargetTime = blockForTargetTime ? 1 : 0;
         return MpvApi.RenderContextRender(ctx, _renderParams.Parameters);
     }
 

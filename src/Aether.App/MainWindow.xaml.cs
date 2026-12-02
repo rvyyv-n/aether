@@ -111,21 +111,25 @@ public sealed partial class MainWindow : Window, IShellWindow
     private readonly RectInt32[][] _captionRegions = [[], [], []];
     private readonly RectInt32[] _captionRects = new RectInt32[3];
     private readonly bool[] _captionHasRect = new bool[3];
-    private readonly InputNonClientPointerSource _nonClient;
+    private InputNonClientPointerSource? _nonClient;
+    private XamlRoot? _trackedXamlRoot;
     private NonClientRegionKind? _pressedCaption;
-    private readonly AspectRatioLock? _aspectLock;
-    private readonly TaskbarThumbButtons? _taskbarButtons;
-    private readonly WindowsSmtcBridge? _smtc;
-    private readonly string _playTip = AppStrings.Get("Taskbar_Play");
-    private readonly string _pauseTip = AppStrings.Get("Taskbar_Pause");
-    private readonly string _replayTip = AppStrings.Get("Taskbar_Replay");
+    private AspectRatioLock? _aspectLock;
+    private DisplayRefreshSync? _displaySync;
+    private TaskbarThumbButtons? _taskbarButtons;
+    private WindowsSmtcBridge? _smtc;
+    private bool _integrationsInitialized;
+    private string? _playTip;
+    private string? _pauseTip;
+    private string? _replayTip;
     private Windows.Foundation.Point _lastNonClientPointer = new(double.NaN, double.NaN);
     private RectInt32? _normalBounds; // where the window sits when neither maximised nor full screen
     private bool _maximized;
     private bool _keepRestoredSize; // the first video does not resize a window the user's last size was restored to
     private readonly PictureInPicture _pip = new();
-    private readonly UISettings _uiSettings = new(); // held so ColorValuesChanged keeps firing
+    private UISettings? _uiSettings; // held once initialized so ColorValuesChanged keeps firing
     private WindowRect? _pipBounds; // where the overlay was last, for the next time it opens
+    private bool? _lastLightTaskbar;
     private enum WindowBackdropMode
     {
         MicaAlt,
@@ -136,29 +140,110 @@ public sealed partial class MainWindow : Window, IShellWindow
     private double _videoAspect;
     private bool _overVideo;
     private WindowBackdropMode? _backdropApplied;
+    private string? _lastAppliedTheme;
+    private string? _lastAppliedLook;
+    private string? _lastAppliedAccent;
+    private ElementTheme _lastAppliedActualTheme;
     private bool _closed;
+
+    internal bool IsClosed => _closed;
 
     public MainWindow()
     {
         InitializeComponent();
-        Title = AppStrings.Get("App_Name");
+        Title = "Aether";
 
-        ExtendsContentIntoTitleBar = true;
-        SetTitleBar(Shell.TitleBarDragRegion);
-        // The page draws its own caption buttons, which fade with the chrome (12.10); the system's are hidden.
-        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Collapsed;
-        Shell.LayoutUpdated += OnShellLayoutUpdated;
+        // Extend directly via AppWindow before first frame so borderless chrome paints immediately without waiting
+        // on WinUI's XAML TitleBar fallback; SetTitleBar drag wiring completes right after first frame.
+        AppWindowTitleBar titleBar = AppWindow.TitleBar;
+        titleBar.ExtendsContentIntoTitleBar = true;
+        titleBar.PreferredHeightOption = TitleBarHeightOption.Collapsed;
         ApplyTheme();
         App.Settings.Changed += OnSettingsChanged;
 
         Shell.ActualThemeChanged += OnShellActualThemeChanged;
 
+        if (IsAlwaysOnTop)
+        {
+            ApplyAlwaysOnTop();
+        }
+
+        Shell.Host = this;
+        Activated += OnActivated;
+        EventHandler<object>? firstFrame = null;
+        firstFrame = (_, _) =>
+        {
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= firstFrame;
+            PerfLog.MarkWindowShown();
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, () =>
+            {
+                if (!_closed)
+                {
+                    SingleInstance.RegisterAfterStartup();
+                    EnsureWindowIntegrations();
+                    Shell.OnAfterFirstFrame();
+                }
+            });
+        };
+        Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += firstFrame;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            App.OnMainWindowClosing();
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= firstFrame;
+            Shell.LayoutUpdated -= OnShellLayoutUpdated;
+            Shell.ActualThemeChanged -= OnShellActualThemeChanged;
+            if (_trackedXamlRoot is not null)
+            {
+                _trackedXamlRoot.Changed -= OnXamlRootChanged;
+                _trackedXamlRoot = null;
+            }
+            AppWindow.Changed -= OnAppWindowChanged;
+            AppWindow.Closing -= OnAppWindowClosing;
+            Shell.WritePerfTotals();
+            _smtc?.Dispose();
+            _taskbarButtons?.Dispose(); // before the display sync: it sits on top of that subclass
+            _displaySync?.Dispose(); // before the aspect lock: it sits on top of that subclass
+            _aspectLock?.Dispose();
+            App.Settings.Changed -= OnSettingsChanged;
+            if (_uiSettings is not null)
+            {
+                _uiSettings.ColorValuesChanged -= OnSystemColoursChanged;
+            }
+        };
+        AppWindow.Changed += OnAppWindowChanged;
+        AppWindow.Closing += OnAppWindowClosing;
+        TrackNormalBounds();
+    }
+
+    /// <summary>
+    /// Installs non-client caption hit-testing, aspect-ratio lock, display refresh monitoring, taskbar thumbnail
+    /// buttons, taskbar icon theme sync, and system theme listening strictly after first frame (or on first demand),
+    /// keeping WndProc subclass order: AspectRatioLock -> DisplaySync -> TaskbarThumbButtons.
+    /// </summary>
+    private void EnsureWindowIntegrations()
+    {
+        if (_integrationsInitialized || _closed)
+        {
+            return;
+        }
+        _integrationsInitialized = true;
+        nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(Shell.TitleBarDragRegion);
+        string localizedName = AppStrings.Get("App_Name");
+        if (string.Equals(Title, "Aether", StringComparison.Ordinal) && !string.Equals(Title, localizedName, StringComparison.Ordinal))
+        {
+            Title = localizedName;
+        }
 
         try
         {
-            _aspectLock = new AspectRatioLock(WinRT.Interop.WindowNative.GetWindowHandle(this))
+            _aspectLock = new AspectRatioLock(hwnd)
             {
                 MinimumClientSize = (MinClientWidth, MinClientHeight),
+                AspectRatio = _videoAspect,
             };
         }
         catch (InvalidOperationException)
@@ -166,15 +251,15 @@ public sealed partial class MainWindow : Window, IShellWindow
             _aspectLock = null; // the window still works, just without the drag-resize aspect lock and minimum size
         }
 
-        DisplaySync = new DisplayRefreshSync(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        _displaySync = new DisplayRefreshSync(hwnd);
 
         try
         {
             _taskbarButtons = new TaskbarThumbButtons(
-                WinRT.Interop.WindowNative.GetWindowHandle(this),
+                hwnd,
                 AppStrings.Get("Taskbar_Previous"),
                 AppStrings.Get("Taskbar_Next"),
-                IsLightTaskbar(),
+                _lastLightTaskbar ?? IsLightTaskbar(),
                 OnTaskbarButton);
         }
         catch (InvalidOperationException)
@@ -182,56 +267,35 @@ public sealed partial class MainWindow : Window, IShellWindow
             _taskbarButtons = null; // the preview still shows, just without the buttons
         }
 
-        _smtc = WindowsSmtcBridge.TryCreate(
-            WinRT.Interop.WindowNative.GetWindowHandle(this),
-            DispatcherQueue,
-            command => MediaCommandRequested?.Invoke(this, command),
-            position => MediaSeekRequested?.Invoke(this, position));
-
         _nonClient = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
         _nonClient.PointerEntered += OnNonClientPointerMoved;
         _nonClient.PointerMoved += OnNonClientPointerMoved;
         _nonClient.PointerExited += (_, _) => Shell.SetCaptionPointer(null, pressed: false);
         _nonClient.PointerPressed += OnNonClientPointerPressed;
         _nonClient.PointerReleased += OnNonClientPointerReleased;
-
-        ApplyAlwaysOnTop();
-        _uiSettings.ColorValuesChanged += OnSystemColoursChanged;
-
-        Shell.Host = this;
-        Activated += OnActivated;
-        if (PerfLog.IsEnabled)
+        Shell.LayoutUpdated += OnShellLayoutUpdated;
+        if (Shell.XamlRoot is { } xamlRoot)
         {
-            EventHandler<object>? shown = null;
-            shown = (_, _) =>
-            {
-                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= shown;
-                PerfLog.MarkWindowShown();
-            };
-            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += shown;
+            _trackedXamlRoot = xamlRoot;
+            xamlRoot.Changed += OnXamlRootChanged;
         }
-        Closed += (_, _) =>
-        {
-            _closed = true;
-            Shell.LayoutUpdated -= OnShellLayoutUpdated;
-            Shell.ActualThemeChanged -= OnShellActualThemeChanged;
-            AppWindow.Changed -= OnAppWindowChanged;
-            AppWindow.Closing -= OnAppWindowClosing;
-            Shell.WritePerfTotals();
-            _smtc?.Dispose();
-            _taskbarButtons?.Dispose(); // before the display sync: it sits on top of that subclass
-            DisplaySync.Dispose(); // before the aspect lock: it sits on top of that subclass
-            _aspectLock?.Dispose();
-            App.Settings.Changed -= OnSettingsChanged;
-            _uiSettings.ColorValuesChanged -= OnSystemColoursChanged;
-        };
-        AppWindow.Changed += OnAppWindowChanged;
-        AppWindow.Closing += OnAppWindowClosing;
-        TrackNormalBounds();
+        UpdateCaptionRegions();
+
+        ApplyTaskbarIcon();
+
+        _uiSettings = new UISettings();
+        _uiSettings.ColorValuesChanged += OnSystemColoursChanged;
     }
 
     /// <summary>The refresh rate of the monitor this window is on, for the playback engine.</summary>
-    internal DisplayRefreshSync DisplaySync { get; }
+    internal DisplayRefreshSync? DisplaySync
+    {
+        get
+        {
+            EnsureWindowIntegrations();
+            return _displaySync;
+        }
+    }
 
     internal Aether_App.Playback.PlayerSession? Session => Shell.Session;
 
@@ -246,10 +310,29 @@ public sealed partial class MainWindow : Window, IShellWindow
     /// <summary>Resizes the overlapped window so its client area matches <paramref name="logicalWidth"/> × <paramref name="logicalHeight"/> DIPs.</summary>
     internal void ResizeClientForAudit(int logicalWidth, int logicalHeight)
     {
+        if (_pip.IsOn)
+        {
+            LeavePictureInPicture(toFullScreen: false);
+        }
+        if (IsFullScreen)
+        {
+            SetFullScreen(false);
+        }
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized } presenter)
         {
             presenter.Restore();
         }
+        double scale = Shell.XamlRoot?.RasterizationScale ?? 1.0;
+        int frameWidth = Math.Max(0, AppWindow.Size.Width - AppWindow.ClientSize.Width);
+        int frameHeight = Math.Max(0, AppWindow.Size.Height - AppWindow.ClientSize.Height);
+        int targetWidth = (int)Math.Round(logicalWidth * scale) + frameWidth;
+        int targetHeight = (int)Math.Round(logicalHeight * scale) + frameHeight;
+        AppWindow.Resize(new SizeInt32(targetWidth, targetHeight));
+    }
+
+    /// <summary>Resizes the active CompactOverlay (PiP) window so its client area matches <paramref name="logicalWidth"/> × <paramref name="logicalHeight"/> DIPs.</summary>
+    internal void ResizePipClientForAudit(int logicalWidth, int logicalHeight)
+    {
         double scale = Shell.XamlRoot?.RasterizationScale ?? 1.0;
         int frameWidth = Math.Max(0, AppWindow.Size.Width - AppWindow.ClientSize.Width);
         int frameHeight = Math.Max(0, AppWindow.Size.Height - AppWindow.ClientSize.Height);
@@ -371,6 +454,10 @@ public sealed partial class MainWindow : Window, IShellWindow
         }
         if (fullScreen != IsFullScreen)
         {
+            if (fullScreen)
+            {
+                Shell.PrepareForLetterboxTransition();
+            }
             AppWindow.SetPresenter(fullScreen ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
         }
     }
@@ -416,6 +503,7 @@ public sealed partial class MainWindow : Window, IShellWindow
             {
                 _aspectLock.MinimumClientSize = (PipPlacement.MinWidth, PipPlacement.MinHeight);
             }
+            Shell.PrepareForLetterboxTransition();
             AppWindow.SetPresenter(AppWindowPresenterKind.CompactOverlay);
 
             // Measured on the overlay itself: full screen has no frame, the overlay has the usual resize border.
@@ -547,8 +635,18 @@ public sealed partial class MainWindow : Window, IShellWindow
     private void ApplyTaskbarIcon()
     {
         bool lightTaskbar = IsLightTaskbar();
-        AppWindow.SetIcon(lightTaskbar ? "Assets/AppIcon.light.ico" : "Assets/AppIcon.ico");
-        _taskbarButtons?.SetLightTheme(lightTaskbar);
+        bool? previous = _lastLightTaskbar;
+        _lastLightTaskbar = lightTaskbar;
+        // On initial dark-taskbar launch the exe's embedded Win32 icon is already AppIcon.ico, avoiding a disk read.
+        if (previous is null && !lightTaskbar)
+        {
+            return;
+        }
+        if (previous != lightTaskbar)
+        {
+            AppWindow.SetIcon(lightTaskbar ? "Assets/AppIcon.light.ico" : "Assets/AppIcon.ico");
+            _taskbarButtons?.SetLightTheme(lightTaskbar);
+        }
     }
 
     private static bool IsLightTaskbar() => Registry.GetValue(
@@ -561,8 +659,26 @@ public sealed partial class MainWindow : Window, IShellWindow
 
     public event EventHandler<TimeSpan>? MediaSeekRequested;
 
-    public void SetMediaSession(in SmtcMetadata metadata, in SmtcButtonState buttons, in SmtcTimeline timeline) =>
+    public void SetMediaSession(in SmtcMetadata metadata, in SmtcButtonState buttons, in SmtcTimeline timeline)
+    {
+        if (_closed)
+        {
+            return;
+        }
+        if (_smtc is null)
+        {
+            if (!buttons.IsEnabled)
+            {
+                return; // stay uninitialized while idle on the Home screen
+            }
+            _smtc = WindowsSmtcBridge.TryCreate(
+                WinRT.Interop.WindowNative.GetWindowHandle(this),
+                DispatcherQueue,
+                command => MediaCommandRequested?.Invoke(this, command),
+                position => MediaSeekRequested?.Invoke(this, position));
+        }
         _smtc?.Update(metadata, buttons, timeline);
+    }
 
     public void SetMediaTimeline(in SmtcTimeline timeline) =>
         _smtc?.UpdateTimeline(timeline);
@@ -582,44 +698,97 @@ public sealed partial class MainWindow : Window, IShellWindow
         {
             Title = title;
         }
+        if (_taskbarButtons is null)
+        {
+            if (controls.PlayPauseEnabled && !_closed)
+            {
+                EnsureWindowIntegrations();
+            }
+            if (_taskbarButtons is null)
+            {
+                return;
+            }
+        }
         (TaskbarGlyph glyph, string tip) = controls.PlayPause switch
         {
-            PlayButtonAction.Pause => (TaskbarGlyph.Pause, _pauseTip),
-            PlayButtonAction.Replay => (TaskbarGlyph.Play, _replayTip),
-            _ => (TaskbarGlyph.Play, _playTip),
+            PlayButtonAction.Pause => (TaskbarGlyph.Pause, _pauseTip ??= AppStrings.Get("Taskbar_Pause")),
+            PlayButtonAction.Replay => (TaskbarGlyph.Play, _replayTip ??= AppStrings.Get("Taskbar_Replay")),
+            _ => (TaskbarGlyph.Play, _playTip ??= AppStrings.Get("Taskbar_Play")),
         };
-        _taskbarButtons?.Update(controls.PreviousEnabled, glyph, tip, controls.PlayPauseEnabled, controls.NextEnabled);
+        _taskbarButtons.Update(controls.PreviousEnabled, glyph, tip, controls.PlayPauseEnabled, controls.NextEnabled);
     }
 
     private void ApplyTheme()
     {
         string theme = App.Settings.Current.Theme;
+        string look = App.Settings.Current.LookMode;
+        string accent = App.Settings.Current.Accent;
+        ElementTheme actual = Shell.ActualTheme;
+        if (string.Equals(_lastAppliedTheme, theme, StringComparison.Ordinal)
+            && string.Equals(_lastAppliedLook, look, StringComparison.Ordinal)
+            && string.Equals(_lastAppliedAccent, accent, StringComparison.Ordinal)
+            && _lastAppliedActualTheme == actual)
+        {
+            return;
+        }
+        _lastAppliedTheme = theme;
+        _lastAppliedLook = look;
+        _lastAppliedAccent = accent;
+        _lastAppliedActualTheme = actual;
+
         bool oled = ThemeModes.IsOled(theme);
-        Shell.RequestedTheme = theme switch
+        ElementTheme requested = theme switch
         {
             ThemeModes.Light => ElementTheme.Light,
             ThemeModes.Dark or ThemeModes.Oled => ElementTheme.Dark,
             _ => ElementTheme.Default,
         };
-        bool native = LookModes.IsNative(App.Settings.Current.LookMode);
+        Shell.RequestedTheme = requested;
+        bool isDark = oled || requested == ElementTheme.Dark || (requested == ElementTheme.Default && ThemeTokens.AppTheme == ElementTheme.Dark);
+        WindowBorder.SetDarkMode(WinRT.Interop.WindowNative.GetWindowHandle(this), isDark);
+
+        bool native = LookModes.IsNative(look);
         WindowBackdropMode backdrop = oled
             ? WindowBackdropMode.None
             : native ? WindowBackdropMode.Acrylic : WindowBackdropMode.MicaAlt;
-        if (_backdropApplied != backdrop)
+
+        // Avoid any transparent/white intermediate frame on OLED transitions: raise the pure-black veil before
+        // removing SystemBackdrop when entering OLED, and attach the new SystemBackdrop before dropping the veil
+        // when leaving OLED.
+        if (oled)
         {
-            _backdropApplied = backdrop;
-            SystemBackdrop = backdrop switch
+            OledTheme.Apply(true);
+            AccentTheme.Apply(accent);
+            Shell.ApplyLookMode(native, oled: true);
+            if (_backdropApplied != backdrop)
             {
-                WindowBackdropMode.None => null,
-                WindowBackdropMode.Acrylic => new DesktopAcrylicBackdrop(),
-                _ => new MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.BaseAlt },
-            };
+                _backdropApplied = backdrop;
+                SystemBackdrop = null;
+            }
         }
-        OledTheme.Apply(oled);
-        AccentTheme.Apply(App.Settings.Current.Accent);
-        Shell.ApplyLookMode(native, oled);
-        ApplyTaskbarIcon();
-        ApplyBorder();
+        else
+        {
+            if (_backdropApplied != backdrop)
+            {
+                _backdropApplied = backdrop;
+                SystemBackdrop = backdrop switch
+                {
+                    WindowBackdropMode.Acrylic => new DesktopAcrylicBackdrop(),
+                    _ => new MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.BaseAlt },
+                };
+            }
+            OledTheme.Apply(false);
+            AccentTheme.Apply(accent);
+            Shell.ApplyLookMode(native, oled: false);
+        }
+        if (_integrationsInitialized)
+        {
+            ApplyTaskbarIcon();
+        }
+        if (_overVideo || _integrationsInitialized)
+        {
+            ApplyBorder();
+        }
     }
 
     private void ApplyBorder() =>
@@ -634,6 +803,8 @@ public sealed partial class MainWindow : Window, IShellWindow
     /// </summary>
     private void OnShellLayoutUpdated(object? sender, object e) => UpdateCaptionRegions();
 
+    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => UpdateCaptionRegions();
+
     private void OnShellActualThemeChanged(FrameworkElement sender, object args)
     {
         if (!_closed)
@@ -644,7 +815,7 @@ public sealed partial class MainWindow : Window, IShellWindow
 
     private void UpdateCaptionRegions()
     {
-        if (_closed)
+        if (_closed || _nonClient is null)
         {
             return;
         }
@@ -677,9 +848,11 @@ public sealed partial class MainWindow : Window, IShellWindow
         }
     }
 
-    private static RectInt32 ToClientPixels(Windows.Foundation.Rect bounds, double scale) => new(
-        (int)Math.Round(bounds.X * scale), (int)Math.Round(bounds.Y * scale),
-        (int)Math.Round(bounds.Width * scale), (int)Math.Round(bounds.Height * scale));
+    private static RectInt32 ToClientPixels(Windows.Foundation.Rect bounds, double scale)
+    {
+        (int x, int y, int width, int height) = WindowGeometry.DipRectToClientPixels(bounds.X, bounds.Y, bounds.Width, bounds.Height, scale);
+        return new RectInt32(x, y, width, height);
+    }
 
     public void MinimizeWindow() => (AppWindow.Presenter as OverlappedPresenter)?.Minimize();
 
@@ -757,7 +930,7 @@ public sealed partial class MainWindow : Window, IShellWindow
         if (args.DidSizeChange || args.DidPositionChange || args.DidPresenterChange)
         {
             TrackNormalBounds();
-            DisplaySync.OnWindowMoved();
+            _displaySync?.OnWindowMoved();
             Shell.SetMaximized(AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized });
         }
         if (args.DidPresenterChange)

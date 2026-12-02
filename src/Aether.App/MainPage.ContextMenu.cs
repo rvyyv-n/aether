@@ -1,7 +1,9 @@
+using Aether.Core.Interop.Rendering;
 using Aether.Core.Playback;
 using Aether.Core.Playback.Input;
 using Aether.Core.Playback.Recents;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
@@ -10,35 +12,122 @@ using Windows.Foundation;
 namespace Aether_App;
 
 /// <summary>
-/// The right-click menu (screen 9.1). Audio and Subtitles open the tracks flyout (MainPage.Tracks.cs), Video the video
-/// flyout (MainPage.Video.cs); the frame entries are in MainPage.Frames.cs, and Stream opens the phone pairing card
-/// (MainPage.LanStream.cs). UI thread only.
+/// The right-click menu (screen 9.1). Built lazily on first open so cold start parses zero menu items or styles.
+/// Audio and Subtitles open the tracks flyout (MainPage.Tracks.cs), Video the video flyout (MainPage.Video.cs);
+/// the frame entries are in MainPage.Frames.cs, and Stream opens the phone pairing card (MainPage.LanStream.cs).
+/// UI thread only.
 /// </summary>
 public sealed partial class MainPage
 {
     // The Recent submenu is 12 wider than the menu: 288 less the stroke and the 4 inset either side.
     private const double RecentItemWidth = 278;
 
-    private void InitializeContextMenu()
+    private MenuFlyout? _contextMenu;
+    private bool _contextMenuHidesOsd;
+    private MenuFlyoutItem? _ctxOpenFile;
+    private MenuFlyoutItem? _ctxOpenUrl;
+    private MenuFlyoutSubItem? _ctxRecent;
+    private MenuFlyoutItem? _ctxAudio;
+    private MenuFlyoutItem? _ctxSubtitles;
+    private MenuFlyoutSubItem? _ctxSpeed;
+    private MenuFlyoutItem? _ctxVideo;
+    private MenuFlyoutItem? _ctxChapters;
+    private MenuFlyoutItem? _ctxQueue;
+    private MenuFlyoutItem? _ctxTranscript;
+    private MenuFlyoutItem? _ctxCopyFrame;
+    private MenuFlyoutItem? _ctxSaveFrame;
+    private MenuFlyoutItem? _ctxPictureInPicture;
+    private ToggleMenuFlyoutItem? _ctxAlwaysOnTop;
+    private MenuFlyoutItem? _ctxDiagnostics;
+    private MenuFlyoutItem? _ctxSettings;
+    private MenuFlyoutItem? _ctxClips;
+    private MenuFlyoutItem? _ctxStream;
+
+    private MenuFlyout EnsureContextMenu()
     {
-        CtxOpenFile.Text = AppStrings.Get("Menu_OpenFile");
-        CtxOpenUrl.Text = AppStrings.Get("Menu_OpenUrl");
-        CtxRecent.Text = AppStrings.Get("Menu_Recent");
-        CtxAudio.Text = AppStrings.Get("Menu_Audio");
-        CtxSubtitles.Text = AppStrings.Get("Menu_Subtitles");
-        CtxSpeed.Text = AppStrings.Get("Menu_Speed");
-        CtxVideo.Text = AppStrings.Get("Menu_Video");
-        CtxChapters.Text = AppStrings.Get("Menu_Chapters");
-        CtxQueue.Text = AppStrings.Get("Menu_Queue");
-        CtxTranscript.Text = AppStrings.Get("Menu_Transcript");
-        CtxCopyFrame.Text = AppStrings.Get("Menu_CopyFrame");
-        CtxSaveFrame.Text = AppStrings.Get("Menu_SaveFrame");
-        CtxPictureInPicture.Text = AppStrings.Get("Menu_PictureInPicture");
-        CtxAlwaysOnTop.Text = AppStrings.Get("Menu_AlwaysOnTop");
-        CtxDiagnostics.Text = AppStrings.Get("Menu_Diagnostics");
-        CtxSettings.Text = AppStrings.Get("Menu_Settings");
-        CtxClips.Text = AppStrings.Get("Menu_Clips");
-        CtxStream.Text = AppStrings.Get("Menu_Stream");
+        if (_contextMenu is not null)
+        {
+            return _contextMenu;
+        }
+
+        App.EnsurePlayerStylesLoaded();
+        _ = App.EnsureClipsLoadedAsync();
+        _ = App.EnsureRecentsLoadedAsync();
+
+        var resources = Application.Current.Resources;
+        var itemStyle = (Style)resources["AetherMenuItemStyle"];
+        var toggleStyle = (Style)resources["AetherToggleMenuItemStyle"];
+        var subStyle = (Style)resources["AetherMenuSubItemStyle"];
+        double iconSize = (double)resources["AetherSizeIcon"];
+
+        FontIcon Icon(string glyph) => new() { FontSize = iconSize, Glyph = glyph };
+
+        MenuFlyoutItem Item(string id, string textKey, string glyph, RoutedEventHandler click)
+        {
+            var item = new MenuFlyoutItem
+            {
+                Name = id,
+                Text = AppStrings.Get(textKey),
+                Icon = Icon(glyph),
+                Style = itemStyle,
+            };
+            AutomationProperties.SetAutomationId(item, id);
+            item.Click += click;
+            return item;
+        }
+
+        MenuFlyoutSubItem SubItem(string id, string textKey, string glyph)
+        {
+            var item = new MenuFlyoutSubItem
+            {
+                Name = id,
+                Text = AppStrings.Get(textKey),
+                Icon = Icon(glyph),
+                Style = subStyle,
+            };
+            AutomationProperties.SetAutomationId(item, id);
+            return item;
+        }
+
+        var menu = new MenuFlyout
+        {
+            AreOpenCloseAnimationsEnabled = false,
+            SystemBackdrop = new NoBackdrop(),
+            MenuFlyoutPresenterStyle = (Style)resources["AetherMenuFlyoutPresenterStyle"],
+            ShouldConstrainToRootBounds = true,
+            Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft,
+        };
+        menu.Opened += OnContextMenuOpened;
+        menu.Closed += OnContextMenuClosed;
+
+        _ctxOpenFile = Item("CtxOpenFile", "Menu_OpenFile", "\uE838", OnOpenFileClick);
+        _ctxOpenUrl = Item("CtxOpenUrl", "Menu_OpenUrl", "\uE71B", OnOpenUrlClick);
+        _ctxRecent = SubItem("CtxRecent", "Menu_Recent", "\uE81C");
+        _ctxAudio = Item("CtxAudio", "Menu_Audio", "\uE767", OnTracksMenuClick);
+        _ctxSubtitles = Item("CtxSubtitles", "Menu_Subtitles", "\uE7F0", OnTracksMenuClick);
+        _ctxSpeed = SubItem("CtxSpeed", "Menu_Speed", "\uEC4A");
+        _ctxVideo = Item("CtxVideo", "Menu_Video", "\uE714", OnVideoMenuClick);
+        _ctxChapters = Item("CtxChapters", "Menu_Chapters", "\uE8FD", OnChaptersMenuClick);
+        _ctxQueue = Item("CtxQueue", "Menu_Queue", "\uE8FD", OnQueueMenuClick);
+        _ctxTranscript = Item("CtxTranscript", "Menu_Transcript", "\uE8A5", OnTranscriptMenuClick);
+        _ctxCopyFrame = Item("CtxCopyFrame", "Menu_CopyFrame", "\uE8C8", OnCopyFrameMenuClick);
+        _ctxSaveFrame = Item("CtxSaveFrame", "Menu_SaveFrame", "\uE74E", OnSaveFrameMenuClick);
+        _ctxPictureInPicture = Item("CtxPictureInPicture", "Menu_PictureInPicture", "\uEE49", OnPictureInPictureMenuClick);
+
+        _ctxAlwaysOnTop = new ToggleMenuFlyoutItem
+        {
+            Name = "CtxAlwaysOnTop",
+            Text = AppStrings.Get("Menu_AlwaysOnTop"),
+            Icon = Icon("\uE840"),
+            Style = toggleStyle,
+        };
+        AutomationProperties.SetAutomationId(_ctxAlwaysOnTop, "CtxAlwaysOnTop");
+        _ctxAlwaysOnTop.Click += OnAlwaysOnTopClick;
+
+        _ctxDiagnostics = Item("CtxDiagnostics", "Menu_Diagnostics", "\uE9D9", OnDiagnosticsMenuClick);
+        _ctxSettings = Item("CtxSettings", "Menu_Settings", "\uE713", OnSettingsMenuClick);
+        _ctxClips = Item("CtxClips", "Menu_Clips", "\uE8F1", OnClipsMenuClick);
+        _ctxStream = Item("CtxStream", "Menu_Stream", "\uE774", OnStreamMenuClick);
 
         foreach (double option in PlaybackSpeed.Options)
         {
@@ -46,25 +135,60 @@ public sealed partial class MainPage
             {
                 Text = PlaybackSpeed.Format(option),
                 Tag = option,
-                Style = (Style)Application.Current.Resources["AetherToggleMenuItemStyle"],
+                Style = toggleStyle,
             };
             item.Click += OnSpeedItemClick;
-            CtxSpeed.Items.Add(item);
+            _ctxSpeed.Items.Add(item);
         }
-        ShowSpeed(_session?.ViewModel.Speed ?? PlaybackSpeed.Normal);
+
+        menu.Items.Add(_ctxOpenFile);
+        menu.Items.Add(_ctxOpenUrl);
+        menu.Items.Add(_ctxRecent);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(_ctxAudio);
+        menu.Items.Add(_ctxSubtitles);
+        menu.Items.Add(_ctxSpeed);
+        menu.Items.Add(_ctxVideo);
+        menu.Items.Add(_ctxChapters);
+        menu.Items.Add(_ctxQueue);
+        menu.Items.Add(_ctxTranscript);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(_ctxCopyFrame);
+        menu.Items.Add(_ctxSaveFrame);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(_ctxPictureInPicture);
+        menu.Items.Add(_ctxAlwaysOnTop);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(_ctxDiagnostics);
+        menu.Items.Add(_ctxSettings);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(_ctxClips);
+        menu.Items.Add(_ctxStream);
+
+        FlyoutBase.SetAttachedFlyout(VideoHost, menu);
+        _contextMenu = menu;
+
+        ApplyContextMenuShortcuts();
+        ShowSpeed(_session?.ViewModel.Speed ?? _speed);
+        return menu;
     }
 
     private void ApplyContextMenuShortcuts()
     {
-        CtxOpenFile.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.OpenFile);
-        CtxOpenUrl.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.OpenUrl);
-        CtxChapters.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.Chapters);
-        CtxPictureInPicture.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.PictureInPicture);
-        CtxAlwaysOnTop.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.AlwaysOnTop);
-        CtxDiagnostics.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.Diagnostics);
-        CtxSettings.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.Settings);
-        CtxCopyFrame.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.CopyFrame);
-        CtxSaveFrame.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.SaveFrame);
+        if (_contextMenu is null)
+        {
+            return;
+        }
+        _ctxOpenFile!.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.OpenFile);
+        _ctxOpenUrl!.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.OpenUrl);
+        _ctxChapters!.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.Chapters);
+        _ctxPictureInPicture!.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.PictureInPicture);
+        _ctxAlwaysOnTop!.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.AlwaysOnTop);
+        _ctxDiagnostics!.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.Diagnostics);
+        _ctxSettings!.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.Settings);
+        _ctxCopyFrame!.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.CopyFrame);
+        _ctxSaveFrame!.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.SaveFrame);
+        _ctxStream!.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.ToggleLanStream);
     }
 
     private void OnPageContextRequested(UIElement sender, ContextRequestedEventArgs args)
@@ -89,44 +213,52 @@ public sealed partial class MainPage
         {
             position = new Point(VideoHost.ActualWidth / 2, VideoHost.ActualHeight / 2); // from the keyboard: no pointer
         }
+        MenuFlyout menu = EnsureContextMenu();
         RefreshContextMenu();
-        ContextMenu.ShowAt(VideoHost, new FlyoutShowOptions { Position = position, ShowMode = FlyoutShowMode.Standard });
+        menu.ShowAt(VideoHost, new FlyoutShowOptions { Position = position, ShowMode = FlyoutShowMode.Standard });
     }
 
     private void RefreshContextMenu()
     {
+        EnsureContextMenu();
+        App.EnsureRecentsLoaded();
+        App.EnsureClipsLoaded();
         IReadOnlyList<RecentItem> recents = App.Recents.Items;
         var state = new ContextMenuState(
-            EngineReady: _session is not null,
+            EngineReady: IsEngineAvailable,
             HasVideo: HasVideo,
             RecentCount: recents.Count,
             ClipCount: App.Clips.Items.Count,
             HasWindow: _host is not null,
             ChapterCount: _chapters.Count);
-        CtxOpenFile.IsEnabled = state.OpenFile;
-        CtxOpenUrl.IsEnabled = state.OpenUrl;
-        CtxRecent.IsEnabled = state.Recent;
-        CtxAudio.IsEnabled = state.Audio;
-        CtxSubtitles.IsEnabled = state.Subtitles;
-        CtxSpeed.IsEnabled = state.Speed;
-        CtxVideo.IsEnabled = state.Video;
-        CtxChapters.IsEnabled = state.Chapters;
-        CtxCopyFrame.IsEnabled = state.CopyFrame;
-        CtxSaveFrame.IsEnabled = state.SaveFrame;
-        CtxPictureInPicture.IsEnabled = state.PictureInPicture;
-        CtxPictureInPicture.Text = AppStrings.Get(IsPictureInPicture ? "Pip_BackToFullWindow" : "Menu_PictureInPicture");
-        CtxAlwaysOnTop.IsEnabled = state.AlwaysOnTop;
-        CtxDiagnostics.IsEnabled = state.Diagnostics;
-        CtxSettings.IsEnabled = state.Settings;
-        CtxClips.IsEnabled = state.Clips;
-        CtxStream.IsEnabled = state.Stream;
+        _ctxOpenFile!.IsEnabled = state.OpenFile;
+        _ctxOpenUrl!.IsEnabled = state.OpenUrl;
+        _ctxRecent!.IsEnabled = state.Recent;
+        _ctxAudio!.IsEnabled = state.Audio;
+        _ctxSubtitles!.IsEnabled = state.Subtitles;
+        _ctxSpeed!.IsEnabled = state.Speed;
+        _ctxVideo!.IsEnabled = state.Video;
+        _ctxChapters!.IsEnabled = state.Chapters;
+        _ctxCopyFrame!.IsEnabled = state.CopyFrame;
+        _ctxSaveFrame!.IsEnabled = state.SaveFrame;
+        _ctxPictureInPicture!.IsEnabled = state.PictureInPicture;
+        _ctxPictureInPicture.Text = AppStrings.Get(IsPictureInPicture ? "Pip_BackToFullWindow" : "Menu_PictureInPicture");
+        _ctxAlwaysOnTop!.IsEnabled = state.AlwaysOnTop;
+        _ctxDiagnostics!.IsEnabled = state.Diagnostics;
+        _ctxSettings!.IsEnabled = state.Settings;
+        _ctxClips!.IsEnabled = state.Clips;
+        _ctxStream!.IsEnabled = state.Stream;
         SyncAlwaysOnTop();
         BuildRecentMenu(recents);
     }
 
     private void BuildRecentMenu(IReadOnlyList<RecentItem> recents)
     {
-        CtxRecent.Items.Clear();
+        if (_ctxRecent is null)
+        {
+            return;
+        }
+        _ctxRecent.Items.Clear();
         var itemStyle = (Style)Application.Current.Resources["AetherMenuItemStyle"];
         foreach (RecentItem recent in recents)
         {
@@ -140,9 +272,9 @@ public sealed partial class MainPage
             };
             ToolTipService.SetToolTip(item, recent.Location);
             item.Click += OnRecentMenuItemClick;
-            CtxRecent.Items.Add(item);
+            _ctxRecent.Items.Add(item);
         }
-        CtxRecent.Items.Add(new MenuFlyoutSeparator());
+        _ctxRecent.Items.Add(new MenuFlyoutSeparator());
         var clear = new MenuFlyoutItem
         {
             Text = AppStrings.Get("Menu_ClearList"),
@@ -150,7 +282,7 @@ public sealed partial class MainPage
             MinWidth = RecentItemWidth,
         };
         clear.Click += OnClearRecentsClick;
-        CtxRecent.Items.Add(clear);
+        _ctxRecent.Items.Add(clear);
     }
 
     private void OnRecentMenuItemClick(object sender, RoutedEventArgs e)
@@ -163,12 +295,41 @@ public sealed partial class MainPage
 
     private void OnContextMenuOpened(object? sender, object e)
     {
+        if (HasVideo && !IsPictureInPicture && !_tour.IsActive)
+        {
+            _contextMenuHidesOsd = true;
+            if (Osd is not null)
+            {
+                Osd.Visibility = Visibility.Collapsed;
+            }
+            if (ClipLayer is not null)
+            {
+                ClipLayer.Visibility = Visibility.Collapsed;
+            }
+            VideoSurface?.SetBackdropActive(BackdropSlot.Bar, false);
+            VideoSurface?.SetBackdropActive(BackdropSlot.Clip, false);
+        }
         HoldForMenu(true);
         SetMenuSurface(sender, true);
     }
 
     private void OnContextMenuClosed(object? sender, object e)
     {
+        if (_contextMenuHidesOsd)
+        {
+            _contextMenuHidesOsd = false;
+            bool showOsd = HasVideo && !IsPictureInPicture;
+            if (Osd is not null)
+            {
+                Osd.Visibility = showOsd ? Visibility.Visible : Visibility.Collapsed;
+            }
+            if (ClipLayer is not null)
+            {
+                ClipLayer.Visibility = showOsd ? Visibility.Visible : Visibility.Collapsed;
+            }
+            VideoSurface?.SetBackdropActive(BackdropSlot.Bar, _backdropAllowed && showOsd);
+            PostBackdropRegion();
+        }
         HoldForMenu(false);
         SetMenuSurface(sender, false);
         if (_tour.IsActive)

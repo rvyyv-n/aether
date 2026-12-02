@@ -16,4 +16,7 @@ public sealed class LoopRestart
         _wasAtEnd = isAtEnd;
         return reached && isLooping;
     }
+
+    /// <summary>Suppresses the next EOF edge (e.g. when restoring a file that was already paused at EOF across an engine restart).</summary>
+    public void SuppressCurrentEnd() => _wasAtEnd = true;
 }

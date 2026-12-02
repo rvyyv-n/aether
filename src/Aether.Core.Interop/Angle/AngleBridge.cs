@@ -55,10 +55,8 @@ public sealed unsafe class AngleBridge : IDisposable
         _presenter = presenter;
         _eglGetProcAddress = eglGetProcAddress;
         _releaseDevice = releaseDevice;
-        _eglDevice = eglDevice;
-        _display = display;
-        _config = config;
-        _context = context;
+        // Resolve GL entry points before taking ownership of native handles so a throwing ctor leaves
+        // _display == 0 and ~AngleBridge() cannot double-free handles released by Create's catch block.
         _glFlush = (delegate* unmanaged[Stdcall]<void>)RequireProc("glFlush"u8);
         _glClearColor = (delegate* unmanaged[Stdcall]<float, float, float, float, void>)RequireProc("glClearColor"u8);
         _glClear = (delegate* unmanaged[Stdcall]<uint, void>)RequireProc("glClear"u8);
@@ -68,6 +66,10 @@ public sealed unsafe class AngleBridge : IDisposable
             void* reset = Proc("glGetGraphicsResetStatusEXT"u8);
             _glGetGraphicsResetStatus = (delegate* unmanaged[Stdcall]<uint>)(reset != null ? reset : Proc("glGetGraphicsResetStatus"u8));
         }
+        _eglDevice = eglDevice;
+        _display = display;
+        _config = config;
+        _context = context;
     }
 
     ~AngleBridge() => ReleaseAll();
@@ -137,6 +139,11 @@ public sealed unsafe class AngleBridge : IDisposable
             context = CreateContext(display, config, robust);
 
             var bridge = new AngleBridge(presenter, getProc, releaseDevice, eglDevice, display, config, context, robust);
+            // Ownership has transferred to bridge; clear locals so an AcquireBackBuffer failure never double-frees.
+            eglDevice = 0;
+            display = 0;
+            context = 0;
+            initialized = false;
             try
             {
                 bridge.AcquireBackBuffer();

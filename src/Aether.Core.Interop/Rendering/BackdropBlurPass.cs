@@ -67,6 +67,11 @@ internal sealed unsafe class BackdropBlurPass : IDisposable
     private const int BlurRounds = 2;
     private const int HalfCapacityStep = 64;
     private const int QuarterCapacityStep = 32;
+    // Covers the standard 520x88 transport card + 24 px margin at 1x (~240 KB VRAM) so first reveal never reallocates.
+    private const int PrewarmHalfWidth = 320;
+    private const int PrewarmHalfHeight = 128;
+    private const int PrewarmQuarterWidth = 160;
+    private const int PrewarmQuarterHeight = 64;
 
     private const string VertexSource = """
         #version 300 es
@@ -164,6 +169,7 @@ internal sealed unsafe class BackdropBlurPass : IDisposable
     private readonly delegate* unmanaged[Stdcall]<int, float, float, float, float, void> _glUniform4f;
     private readonly delegate* unmanaged[Stdcall]<uint, void> _glDeleteShader;
     private readonly delegate* unmanaged[Stdcall]<uint, void> _glDeleteProgram;
+    private readonly delegate* unmanaged[Stdcall]<void> _glFlush;
 
     private uint _blurProgram, _compositeProgram;
     private int _blurQuad, _blurParams, _blurMaxUv;
@@ -180,6 +186,15 @@ internal sealed unsafe class BackdropBlurPass : IDisposable
 
     private readonly Targets[] _targets = new Targets[BackdropSource.SlotCount];
     private bool _failed;
+    private bool _disposed;
+    private bool _hasDrawn;
+    private bool _lastDrawAllocatedTargets;
+    private bool _lastDrawWasFirst;
+    private long _targetAllocations;
+
+    public bool LastDrawAllocatedTargets => _lastDrawAllocatedTargets;
+    public bool LastDrawWasFirst => _lastDrawWasFirst;
+    public long TargetAllocations => _targetAllocations;
 
     private BackdropBlurPass(AngleBridge bridge)
     {
@@ -221,6 +236,7 @@ internal sealed unsafe class BackdropBlurPass : IDisposable
         _glUniform4f = (delegate* unmanaged[Stdcall]<int, float, float, float, float, void>)Need(bridge, "glUniform4f"u8);
         _glDeleteShader = (delegate* unmanaged[Stdcall]<uint, void>)Need(bridge, "glDeleteShader"u8);
         _glDeleteProgram = (delegate* unmanaged[Stdcall]<uint, void>)Need(bridge, "glDeleteProgram"u8);
+        _glFlush = (delegate* unmanaged[Stdcall]<void>)Need(bridge, "glFlush"u8);
     }
 
     /// <summary>
@@ -265,6 +281,8 @@ internal sealed unsafe class BackdropBlurPass : IDisposable
     /// </summary>
     public void Draw(ReadOnlySpan<BackdropFrame> frames, uint bufferWidth, uint bufferHeight)
     {
+        _lastDrawAllocatedTargets = false;
+        _lastDrawWasFirst = false;
         if (_failed || frames.IsEmpty)
         {
             return;
@@ -298,6 +316,12 @@ internal sealed unsafe class BackdropBlurPass : IDisposable
         if (validCount == 0)
         {
             return;
+        }
+
+        if (!_hasDrawn)
+        {
+            _hasDrawn = true;
+            _lastDrawWasFirst = true;
         }
 
         SavedState saved = Save();
@@ -452,7 +476,67 @@ internal sealed unsafe class BackdropBlurPass : IDisposable
             _glGenFramebuffers(3, names);
             (_targets[i].HalfFbo, _targets[i].AFbo, _targets[i].BFbo) = (names[0], names[1], names[2]);
         }
+        Prewarm();
         return true;
+    }
+
+    /// <summary>
+    /// Runs a tiny offscreen draw of both programs during device creation so ANGLE translates HLSL → DXBC
+    /// and caches the D3D11 shader/blend objects upfront instead of stalling on the first mid-playback reveal.
+    /// </summary>
+    private void Prewarm()
+    {
+        SavedState saved = Save();
+        try
+        {
+            _glDisable(GL_SCISSOR_TEST);
+            _glDisable(GL_BLEND);
+            _glDisable(GL_CULL_FACE);
+            _glDisable(GL_DEPTH_TEST);
+            _glDisable(GL_STENCIL_TEST);
+            _glColorMask(1, 1, 1, 1);
+            _glActiveTexture(GL_TEXTURE0);
+            _glBindSampler(0, 0);
+
+            ref Targets t = ref _targets[0];
+            if (!EnsureTargets(ref t, PrewarmHalfWidth, PrewarmHalfHeight, PrewarmQuarterWidth, PrewarmQuarterHeight))
+            {
+                return;
+            }
+            // Prewarm allocates slot 0's initial targets (~240 KB); don't count it as a mid-playback allocation.
+            _targetAllocations = 0;
+
+            // Warm _blurProgram (non-blended RGBA target)
+            _glUseProgram(_blurProgram);
+            _glViewport(0, 0, t.QuarterWidth, t.QuarterHeight);
+            _glUniform4f(_blurQuad, -1f, -1f, 1f, 1f);
+            float invW = 1f / t.QuarterCapWidth;
+            float invH = 1f / t.QuarterCapHeight;
+            _glUniform2f(_blurMaxUv, (t.QuarterWidth - 0.5f) * invW, (t.QuarterHeight - 0.5f) * invH);
+            BlurPass(t.BFbo, t.A, invW, invH, invW, 0f);
+
+            // Warm _compositeProgram with the exact Phase-3 blend state against an offscreen RGBA target (FBO 0 untouched).
+            _glBindFramebuffer(GL_DRAW_FRAMEBUFFER, t.HalfFbo);
+            _glViewport(0, 0, t.HalfWidth, t.HalfHeight);
+            _glEnable(GL_BLEND);
+            _glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            _glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+            _glUseProgram(_compositeProgram);
+            _glBindTexture(GL_TEXTURE_2D, t.B);
+            _glUniform1f(_compositeShadow, BackdropGeometry.ShadowOpacity);
+            _glUniform4f(_compositeQuad, -1f, -1f, 1f, 1f);
+            _glUniform4f(_compositeCard, 4f, 4f, 60f, 60f);
+            _glUniform4f(_compositeCopy, 0f, 0f, t.HalfWidth, t.HalfHeight);
+            _glUniform4f(_compositeShape, 8f, 12f, 8f, 1f);
+            _glUniform4f(_compositeUvBounds, 1f, 1f, (t.QuarterWidth - 0.5f) * invW, (t.QuarterHeight - 0.5f) * invH);
+            _glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+            _glFlush();
+        }
+        finally
+        {
+            Restore(saved);
+        }
     }
 
     private uint Compile(uint type, string source)
@@ -534,6 +618,8 @@ internal sealed unsafe class BackdropBlurPass : IDisposable
             }
             t.HalfCapWidth = capW;
             t.HalfCapHeight = capH;
+            _lastDrawAllocatedTargets = true;
+            _targetAllocations++;
         }
 
         if (!quarterFits)
@@ -552,6 +638,8 @@ internal sealed unsafe class BackdropBlurPass : IDisposable
             }
             t.QuarterCapWidth = capW;
             t.QuarterCapHeight = capH;
+            _lastDrawAllocatedTargets = true;
+            _targetAllocations++;
         }
 
         t.HalfWidth = halfWidth;
@@ -670,22 +758,39 @@ internal sealed unsafe class BackdropBlurPass : IDisposable
     /// <summary>Render thread, context current.</summary>
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
         uint* names = stackalloc uint[3];
         for (int i = 0; i < _targets.Length; i++)
         {
             ref Targets t = ref _targets[i];
-            names[0] = t.Half;
-            names[1] = t.A;
-            names[2] = t.B;
-            _glDeleteTextures(3, names);
-            names[0] = t.HalfFbo;
-            names[1] = t.AFbo;
-            names[2] = t.BFbo;
-            _glDeleteFramebuffers(3, names);
+            if (t.Half != 0 || t.A != 0 || t.B != 0)
+            {
+                names[0] = t.Half;
+                names[1] = t.A;
+                names[2] = t.B;
+                _glDeleteTextures(3, names);
+            }
+            if (t.HalfFbo != 0 || t.AFbo != 0 || t.BFbo != 0)
+            {
+                names[0] = t.HalfFbo;
+                names[1] = t.AFbo;
+                names[2] = t.BFbo;
+                _glDeleteFramebuffers(3, names);
+            }
             t = default;
         }
-        _glDeleteProgram(_blurProgram);
-        _glDeleteProgram(_compositeProgram);
+        if (_blurProgram != 0)
+        {
+            _glDeleteProgram(_blurProgram);
+        }
+        if (_compositeProgram != 0)
+        {
+            _glDeleteProgram(_compositeProgram);
+        }
         _blurProgram = _compositeProgram = 0;
     }
 }

@@ -608,6 +608,7 @@ public class MpvRenderLoopTests
         private int _reportSwapCount;
         private int _releaseCount;
         private int _acquireCount;
+        private int _tickIdleCount;
         private readonly ConcurrentQueue<string> _events = new();
 
         public TestBackend(DxgiPresenter presenter, TestBackendFactory factory)
@@ -622,6 +623,7 @@ public class MpvRenderLoopTests
         public int ReportSwapCount => Volatile.Read(ref _reportSwapCount);
         public int ReleaseCount => Volatile.Read(ref _releaseCount);
         public int AcquireCount => Volatile.Read(ref _acquireCount);
+        public int TickIdleCount => Volatile.Read(ref _tickIdleCount);
         public ConcurrentQueue<string> Events => _events;
 
         public bool PollFrame() => false;
@@ -654,11 +656,136 @@ public class MpvRenderLoopTests
             Interlocked.Increment(ref _reportSwapCount);
         }
 
+        public void TickIdle(long nowTicks)
+        {
+            Interlocked.Increment(ref _tickIdleCount);
+        }
+
         public void Dispose()
         {
             Interlocked.Increment(ref _disposeCount);
             _events.Enqueue("Dispose");
             _factory.OnDisposeCallback?.Invoke(this);
+        }
+    }
+
+    [Fact]
+    public void RequiresVideoFrameForTiming_SkipsPreVideoClearsUntilFirstVideoFrame()
+    {
+        var factory = new PacedTestBackendFactory();
+        using var host = new TestRenderLoopHost();
+        using var loop = new MpvRenderLoop(factory, host, new MpvRenderLoopOptions
+        {
+            VSync = false,
+            EnableSpikeDiagnostics = true,
+        });
+
+        loop.SetTargetSize(64, 64, 1f, 1f);
+        loop.Start();
+        Assert.True(TestWait.ForCondition(() => loop.State == RenderLoopState.Running && loop.FramesPresented >= 1));
+
+        // Pre-video redraws must not steal the ColdFirstFrameMilliseconds slot.
+        for (int i = 0; i < 4; i++)
+        {
+            loop.RequestRedraw();
+            Thread.Sleep(5);
+        }
+        Assert.Equal(0, loop.GetGpuFrameTimeSnapshot().TotalSampleCount);
+
+        // Once real video frames arrive, GPU timing activates and queries pacing wait.
+        factory.ProduceFrames = true;
+        long deadline = Environment.TickCount64 + 3000;
+        while (loop.GetGpuFrameTimeSnapshot().SteadyStateSampleCount < 2 && Environment.TickCount64 < deadline)
+        {
+            loop.RequestRedraw();
+            Thread.Sleep(2);
+        }
+
+        GpuFrameTimeSnapshot snap = loop.GetGpuFrameTimeSnapshot();
+        Assert.True(snap.ColdFirstFrameMilliseconds >= 0);
+        Assert.True(snap.SteadyStateSampleCount >= 2);
+        Assert.True(factory.PacingQueries > 0);
+        Assert.True(loop.Stop(3000));
+    }
+
+    [Fact]
+    public void TargetTimeWait_IsInterruptibleByStop()
+    {
+        var factory = new PacedTestBackendFactory { ProduceFrames = true, WaitMicroseconds = 45_000 };
+        using var host = new TestRenderLoopHost();
+        using var loop = new MpvRenderLoop(factory, host, new MpvRenderLoopOptions { VSync = false });
+
+        loop.SetTargetSize(64, 64, 1f, 1f);
+        loop.Start();
+        Assert.True(TestWait.ForCondition(() => factory.PacingQueries >= 1, 3000));
+
+        // Even while parked in a 45 ms target-time wait, Stop must wake immediately via _wakeEvent.
+        Assert.True(loop.Stop(500));
+        Assert.Equal(RenderLoopState.Stopped, loop.State);
+    }
+
+    [Fact]
+    public void PausedIdleLoop_InvokesTickIdleWithoutSpuriousRenders()
+    {
+        var factory = new TestBackendFactory();
+        using var host = new TestRenderLoopHost();
+        using var loop = new MpvRenderLoop(factory, host, new MpvRenderLoopOptions
+        {
+            VSync = false,
+            WaitTimeoutMilliseconds = 25,
+        });
+
+        loop.SetTargetSize(64, 64, 1f, 1f);
+        loop.Start();
+        Assert.True(TestWait.ForCondition(() => loop.State == RenderLoopState.Running && loop.FramesPresented >= 1, 3000));
+
+        TestBackend backend = Assert.Single(factory.Backends);
+        int rendersAtPause = backend.RenderCount;
+
+        // While paused with no new frames or redraws, idle wakes must call TickIdle so offscreen caches release.
+        Assert.True(TestWait.ForCondition(() => backend.TickIdleCount >= 3, 2000),
+            $"Expected TickIdle to run on paused idle wakes, observed count={backend.TickIdleCount}.");
+        Assert.Equal(rendersAtPause, backend.RenderCount);
+
+        Assert.True(loop.Stop(3000));
+    }
+
+    private sealed class PacedTestBackendFactory : IVideoRenderBackendFactory
+    {
+        public volatile bool ProduceFrames;
+        public long WaitMicroseconds;
+        private int _pacingQueries;
+
+        public int PacingQueries => Volatile.Read(ref _pacingQueries);
+        public bool CachesDeviceState => false;
+
+        public IVideoRenderBackend Create(D3D11DeviceManager device, DxgiPresenter presenter, nint frameReadyEvent) =>
+            new PacedTestBackend(presenter, this);
+
+        private sealed class PacedTestBackend(DxgiPresenter presenter, PacedTestBackendFactory owner) : IVideoRenderBackend
+        {
+            public bool RequiresVideoFrameForTiming => true;
+
+            public bool PollFrame() => owner.ProduceFrames;
+
+            public bool TryGetNextFrameWaitMicroseconds(out long waitMicroseconds)
+            {
+                Interlocked.Increment(ref owner._pacingQueries);
+                waitMicroseconds = Volatile.Read(ref owner.WaitMicroseconds);
+                return true;
+            }
+
+            public void ReleaseBackBuffer() { }
+            public void AcquireBackBuffer() { }
+
+            public bool Render(uint width, uint height)
+            {
+                presenter.Clear(0f, 0f, 0f, 1f);
+                return true;
+            }
+
+            public void ReportSwap() { }
+            public void Dispose() { }
         }
     }
 }

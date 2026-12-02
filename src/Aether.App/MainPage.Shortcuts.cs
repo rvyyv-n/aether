@@ -76,20 +76,23 @@ public sealed partial class MainPage
     private void ApplyShortcutLabels()
     {
         ToolTipService.SetToolTip(OpenUrlButton, Tip("EmptyState_OpenUrlTooltip", ShortcutAction.OpenUrl));
-        ToolTipService.SetToolTip(OpenButton, Tip("Transport_OpenFile", ShortcutAction.OpenFile));
-        Label(BackButton, "Transport_Back5s", ShortcutAction.SkipBack);
-        Label(ForwardButton, "Transport_Forward5s", ShortcutAction.SkipForward);
-        Label(StepBackButton, "Transport_StepBack");
-        Label(StepForwardButton, "Transport_StepForward");
-        Label(LoopButton, "Menu_Loop", ShortcutAction.Loop);
-        Label(AlwaysOnTopButton, "Menu_AlwaysOnTop", ShortcutAction.AlwaysOnTop);
-        Label(PrevChapterButton, "Transport_PreviousChapter", ShortcutAction.PreviousChapter);
-        Label(ChaptersButton, "Transport_ChaptersList", ShortcutAction.Chapters);
-        Label(NextChapterButton, "Transport_NextChapter", ShortcutAction.NextChapter);
-        MoreChaptersItem.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.Chapters);
-        MoreLoopItem.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.Loop);
-        MoreAlwaysOnTopItem.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.AlwaysOnTop);
-        MoreSettingsItem.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.Settings);
+        if (Osd is not null)
+        {
+            ToolTipService.SetToolTip(OpenButton, Tip("Transport_OpenFile", ShortcutAction.OpenFile));
+            Label(BackButton, "Transport_Back5s", ShortcutAction.SkipBack);
+            Label(ForwardButton, "Transport_Forward5s", ShortcutAction.SkipForward);
+            Label(StepBackButton, "Transport_StepBack");
+            Label(StepForwardButton, "Transport_StepForward");
+            Label(LoopButton, "Menu_Loop", ShortcutAction.Loop);
+            Label(AlwaysOnTopButton, "Menu_AlwaysOnTop", ShortcutAction.AlwaysOnTop);
+            Label(PrevChapterButton, "Transport_PreviousChapter", ShortcutAction.PreviousChapter);
+            Label(ChaptersButton, "Transport_ChaptersList", ShortcutAction.Chapters);
+            Label(NextChapterButton, "Transport_NextChapter", ShortcutAction.NextChapter);
+            MoreChaptersItem.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.Chapters);
+            MoreLoopItem.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.Loop);
+            MoreAlwaysOnTopItem.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.AlwaysOnTop);
+            MoreSettingsItem.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.Settings);
+        }
         ApplyContextMenuShortcuts();
         ApplyRailShortcutLabels();
         ApplyLanStreamShortcutLabels();
@@ -99,11 +102,13 @@ public sealed partial class MainPage
 
     // The home line names the open-file key as it is now, and falls back to a plain prompt when that action has no key.
     private static string HomeFilesSubtitle() =>
-        App.Shortcuts.Describe(ShortcutAction.OpenFile) is { Length: > 0 } keys
-            ? (keys == "Ctrl+O"
-                ? AppStrings.Get("EmptyState_Subtitle")
-                : AppStrings.Format("EmptyState_SubtitleWithLink", keys))
-            : AppStrings.Get("EmptyState_SubtitleFilesOnlyUnbound");
+        !App.IsShortcutsCreated
+            ? AppStrings.Get("EmptyState_Subtitle")
+            : App.Shortcuts.Describe(ShortcutAction.OpenFile) is { Length: > 0 } keys
+                ? (keys == "Ctrl+O"
+                    ? AppStrings.Get("EmptyState_Subtitle")
+                    : AppStrings.Format("EmptyState_SubtitleWithLink", keys))
+                : AppStrings.Get("EmptyState_SubtitleFilesOnlyUnbound");
 
     private void OnPasteAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {

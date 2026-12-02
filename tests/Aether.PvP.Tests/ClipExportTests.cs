@@ -187,9 +187,79 @@ public sealed class ClipExportTests : IDisposable
     {
         using var service = new ClipExportService();
 
+        Assert.False(service.IsFfmpegChecked);
         await service.PreWarmAsync(Path.Combine(_dir, "no-such-ffmpeg.exe"));
 
+        Assert.True(service.IsFfmpegChecked);
         Assert.False(service.IsFfmpegAvailable);
+    }
+
+    [Fact]
+    public async Task PreWarm_NonMissingWin32Error_PreservesUncheckedState()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        // A zero-byte .exe fails CreateProcessW with ERROR_BAD_EXE_FORMAT (193), not ERROR_FILE_NOT_FOUND (2).
+        string invalidExe = Path.Combine(_dir, "corrupt-ffmpeg.exe");
+        await File.WriteAllBytesAsync(invalidExe, []);
+
+        using var service = new ClipExportService();
+        // First run a conclusive missing-binary probe, then switch to a new path that fails with a non-missing Win32 error:
+        // changing paths must reset probe state so IsFfmpegChecked does not stay stale true.
+        await service.PreWarmAsync(Path.Combine(_dir, "no-such-ffmpeg.exe"));
+        Assert.True(service.IsFfmpegChecked);
+        Assert.False(service.IsFfmpegAvailable);
+
+        await service.PreWarmAsync(invalidExe);
+        Assert.False(service.IsFfmpegChecked);
+        Assert.False(service.IsFfmpegAvailable);
+
+        await service.PreWarmAsync(FakeFfmpeg("ok"));
+        Assert.True(service.IsFfmpegChecked);
+        Assert.True(service.IsFfmpegAvailable);
+    }
+
+    [Fact]
+    public async Task PreWarm_OlderProbeFinishingAfterPathChange_DoesNotOverwriteNewPathState()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        string started = Path.Combine(_dir, "probe-started.flag");
+        string release = Path.Combine(_dir, "probe-release.flag");
+        string slowScript = Path.Combine(_dir, "slow-ffmpeg.cmd");
+        await File.WriteAllTextAsync(slowScript,
+            $"@echo off\r\necho started>\"{started}\"\r\n:wait\r\nif not exist \"{release}\" goto wait\r\necho ffmpeg version stale-probe\r\nexit /b 0\r\n");
+
+        string invalidExe = Path.Combine(_dir, "corrupt-after-slow.exe");
+        await File.WriteAllBytesAsync(invalidExe, []);
+
+        using var service = new ClipExportService();
+        Task olderProbe = service.PreWarmAsync(slowScript);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (!File.Exists(started) && sw.Elapsed < TimeSpan.FromSeconds(3))
+        {
+            await Task.Delay(15);
+        }
+        Assert.True(File.Exists(started), "Slow probe did not start in time.");
+
+        // Switch to a new path whose probe fails with a non-missing Win32 error while the older probe is still running.
+        await service.PreWarmAsync(invalidExe);
+        Assert.False(service.IsFfmpegChecked);
+        Assert.False(service.IsFfmpegAvailable);
+
+        // Release the older probe and verify its stale success result is discarded.
+        await File.WriteAllTextAsync(release, "go");
+        await olderProbe;
+
+        Assert.False(service.IsFfmpegChecked);
+        Assert.False(service.IsFfmpegAvailable);
+        Assert.Null(service.FfmpegVersionLine);
     }
 
     [Fact]
@@ -200,6 +270,7 @@ public sealed class ClipExportTests : IDisposable
         await service.PreWarmAsync(FakeFfmpeg("ok"));
         await service.PreWarmAsync(FakeFfmpeg("ok"));
 
+        Assert.True(service.IsFfmpegChecked);
         Assert.True(service.IsFfmpegAvailable);
     }
 

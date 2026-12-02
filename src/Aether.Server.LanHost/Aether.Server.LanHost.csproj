@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="favicon.svg" LogicalName="favicon.svg" />
+    <EmbeddedResource Include="WatchPage.html" LogicalName="WatchPage.html" />
     <InternalsVisibleTo Include="Aether.Server.Tests" />
   </ItemGroup>
 

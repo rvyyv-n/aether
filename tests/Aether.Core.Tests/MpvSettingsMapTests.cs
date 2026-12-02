@@ -16,6 +16,7 @@ public class MpvSettingsMapTests
         Assert.Equal("spline36", p["scale"]);
         Assert.Equal("mitchell", p["dscale"]);
         Assert.Equal("yes", p["deband"]);
+        Assert.Equal("rgba8", p["fbo-format"]);
         Assert.Equal("display-resample", p["video-sync"]);
         Assert.Equal("yes", p["interpolation"]);
         Assert.Equal("auto", p["tone-mapping"]);
@@ -170,6 +171,7 @@ public class MpvSettingsMapTests
         Assert.Equal("ewa_lanczos", p["scale"]);
         Assert.Equal("lanczos", p["dscale"]);
         Assert.Equal("yes", p["deband"]);
+        Assert.Equal("auto", p["fbo-format"]);
         Assert.Equal("no", p["interpolation"]);
     }
 
@@ -230,12 +232,20 @@ public class MpvSettingsMapTests
 
     [Theory]
     [InlineData(16, "8MiB")]
-    [InlineData(64, "32MiB")]
-    [InlineData(150, "75MiB")]
-    [InlineData(1024, "512MiB")]
-    [InlineData(2048, "512MiB")]
-    public void Back_Buffer_Is_Half_The_Network_Cache_Within_Bounds(int cacheMegabytes, string expected) =>
+    [InlineData(64, "16MiB")]
+    [InlineData(150, "37MiB")]
+    [InlineData(512, "128MiB")]
+    [InlineData(2048, "128MiB")]
+    public void Back_Buffer_Is_Quarter_Of_The_Network_Cache_Within_Bounds(int cacheMegabytes, string expected) =>
         Assert.Equal(expected, MpvSettingsMap.BackBufferSize(new AetherSettings { NetworkCacheMegabytes = cacheMegabytes }));
+
+    [Theory]
+    [InlineData(8, "16MiB")]
+    [InlineData(64, "64MiB")]
+    [InlineData(150, "150MiB")]
+    [InlineData(4096, "2048MiB")]
+    public void Cache_Size_Clamps_To_Allowed_Bounds(int cacheMegabytes, string expected) =>
+        Assert.Equal(expected, MpvSettingsMap.CacheSize(new AetherSettings { NetworkCacheMegabytes = cacheMegabytes }));
 
     [Fact]
     public void Passthrough_Is_A_Start_Option_Only_When_On()

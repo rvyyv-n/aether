@@ -23,8 +23,10 @@ internal static class YtDlpManager
     private const string Releases = "https://github.com/yt-dlp/yt-dlp/releases";
     private const string FileName = "yt-dlp.exe";
 
-    private static readonly HttpClient Http = CreateClient(followRedirects: true);
-    private static readonly HttpClient NoRedirectHttp = CreateClient(followRedirects: false);
+    private static readonly Lazy<HttpClient> LazyHttp = new(() => CreateClient(followRedirects: true));
+    private static readonly Lazy<HttpClient> LazyNoRedirectHttp = new(() => CreateClient(followRedirects: false));
+    private static HttpClient Http => LazyHttp.Value;
+    private static HttpClient NoRedirectHttp => LazyNoRedirectHttp.Value;
     private static readonly SemaphoreSlim Busy = new(1, 1);
     private static int s_schedulerStarted;
 
@@ -146,6 +148,7 @@ internal static class YtDlpManager
     private static async Task RunSchedulerAsync()
     {
         await App.SettingsLoaded.ConfigureAwait(false);
+        await Task.Delay(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
         await ExternalTools.RefreshYtDlpAsync().ConfigureAwait(false);
         while (true)
         {

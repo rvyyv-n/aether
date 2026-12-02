@@ -27,11 +27,51 @@ public interface IVideoRenderBackend : IDisposable
     /// <summary>Called right after a successful Present.</summary>
     void ReportSwap();
 
+    /// <summary>
+    /// Called on idle render-loop wakes (when no frame is rendered) so backends can release temporary
+    /// offscreen caches while playback is paused. Must not allocate.
+    /// </summary>
+    void TickIdle(long nowTicks) { }
+
     /// <summary>Average backdrop blur pass CPU duration in milliseconds, or -1 when unused.</summary>
     double AverageBlurPassMilliseconds => -1;
 
     /// <summary>Total frames where the backdrop blur pass drew at least one card.</summary>
     long BlurPassFrames => 0;
+
+    /// <summary>Attribution flags for the most recently rendered frame. Render thread only.</summary>
+    GpuFrameFlags LastFrameFlags => GpuFrameFlags.None;
+
+    /// <summary>CPU milliseconds spent in mpv video rendering on the most recent frame (when diagnostics are active).</summary>
+    double LastCpuMpvMilliseconds => 0;
+
+    /// <summary>CPU milliseconds spent in the backdrop blur pass on the most recent frame.</summary>
+    double LastCpuBlurMilliseconds => 0;
+
+    /// <summary>CPU milliseconds spent in ANGLE glFlush on the most recent frame.</summary>
+    double LastCpuFlushMilliseconds => 0;
+
+    /// <summary>Number of blurred cards drawn on the most recent frame.</summary>
+    int LastBlurCardCount => 0;
+
+    /// <summary>Total backdrop blur target texture allocations in this backend generation.</summary>
+    long BlurTargetAllocations => 0;
+
+    /// <summary>Total VideoFrameCache texture allocations in this backend generation.</summary>
+    long VideoCacheAllocations => 0;
+
+    /// <summary>True when GPU frame timing should start on the first real video frame rather than pre-video clears.</summary>
+    bool RequiresVideoFrameForTiming => false;
+
+    /// <summary>
+    /// Queries how many microseconds remain until the next video frame's target presentation time.
+    /// Returns true when the render loop should pace the wait before invoking <see cref="Render"/>.
+    /// </summary>
+    bool TryGetNextFrameWaitMicroseconds(out long waitMicroseconds)
+    {
+        waitMicroseconds = 0;
+        return false;
+    }
 }
 
 /// <summary>Creates a backend for each device generation (initial start and every device-loss recovery).</summary>

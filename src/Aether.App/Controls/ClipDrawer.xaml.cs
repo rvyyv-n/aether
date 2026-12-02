@@ -182,7 +182,7 @@ public sealed partial class ClipDrawer : UserControl
         {
             return;
         }
-        _ffmpegChecked = true;
+        _ffmpegChecked = App.ClipExport.IsFfmpegChecked;
         RenderChip();
     }
 
@@ -502,7 +502,11 @@ public sealed partial class ClipDrawer : UserControl
             ClipResult result = await Task.Run(() => App.ClipExport.ExportAsync(request, cancel.Token, progress));
             _pending.Remove(pending);
             var clip = new SavedClip(result.OutputPath, result.SizeBytes, length, DateTimeOffset.Now, result.EncoderUsed?.ToString());
-            _ = Task.Run(() => App.Clips.Add(clip)); // Changed redraws the rows
+            _ = Task.Run(async () =>
+            {
+                await App.EnsureClipsLoadedAsync().ConfigureAwait(false);
+                App.Clips.Add(clip);
+            }); // Changed redraws the rows
             AppToasts.Show("clip-saved", AppStrings.Get("Toast_ClipSaved"), ToastTone.Success,
                 AppStrings.Get("Toast_ShowInFolder"), () => _ = ShowInFolderAsync(result.OutputPath));
             Announce(AppStrings.Get("Toast_ClipSaved"));
@@ -524,7 +528,7 @@ public sealed partial class ClipDrawer : UserControl
             RenderRows();
             RenderChip();
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
             pending.Failed = true;
             if (ex is FileNotFoundException { FileName: var missing } && missing != source)
@@ -620,7 +624,12 @@ public sealed partial class ClipDrawer : UserControl
         if (sender is ClipRow { Saved: { } clip })
         {
             _thumbnails.Remove(clip.Path);
-            _ = Task.Run(() => App.Clips.Remove(clip.Path));
+            string clipPath = clip.Path;
+            _ = Task.Run(async () =>
+            {
+                await App.EnsureClipsLoadedAsync().ConfigureAwait(false);
+                App.Clips.Remove(clipPath);
+            });
         }
     }
 

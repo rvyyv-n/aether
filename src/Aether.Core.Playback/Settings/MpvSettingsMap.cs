@@ -53,14 +53,21 @@ public static class MpvSettingsMap
         return options;
     }
 
+    /// <summary><c>demuxer-max-bytes</c> for the engine from <see cref="AetherSettings.NetworkCacheMegabytes"/>.</summary>
+    public static string CacheSize(AetherSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        return $"{Math.Clamp(settings.NetworkCacheMegabytes, 16, 2048).ToString(CultureInfo.InvariantCulture)}MiB";
+    }
+
     /// <summary>
-    /// <c>demuxer-max-back-bytes</c> for the engine: half the network cache, between 8 and 512 MiB. mpv raises the
-    /// cache to at least the back buffer, so a fixed 512 MiB would override any cache setting below that.
+    /// <c>demuxer-max-back-bytes</c> for the engine: a quarter of the network cache, between 8 and 128 MiB.
+    /// Keeps backward frame stepping and back-skips instant without bloating private RAM on large files.
     /// </summary>
     public static string BackBufferSize(AetherSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        return $"{Math.Clamp(settings.NetworkCacheMegabytes / 2, 8, 512).ToString(CultureInfo.InvariantCulture)}MiB";
+        return $"{Math.Clamp(settings.NetworkCacheMegabytes / 4, 8, 128).ToString(CultureInfo.InvariantCulture)}MiB";
     }
 
     /// <summary>
@@ -140,6 +147,7 @@ public static class MpvSettingsMap
             new("scale", scale),
             new("dscale", dscale),
             new("deband", YesNo(deband)),
+            new("fbo-format", preset == "high" ? "auto" : "rgba8"),
             new("video-sync", smooth ? "display-resample" : "audio"),
             new("interpolation", YesNo(smooth)),
             new("tone-mapping", settings.HdrToneMapping),
@@ -148,7 +156,7 @@ public static class MpvSettingsMap
             new("gamma", Number(settings.Gamma)),
             new("saturation", Number(settings.Saturation)),
             new("hr-seek", settings.PreciseSeeking ? "yes" : "default"),
-            new("audio-device", settings.AudioOutputDevice.Length == 0 ? "auto" : settings.AudioOutputDevice),
+            new("audio-device", AudioDeviceList.ToMpvValue(settings.AudioOutputDevice)),
             new("audio-exclusive", YesNo(settings.ExclusiveMode)),
             new("sub-visibility", YesNo(settings.ShowSubtitles)),
             new("alang", settings.PreferredAudioLanguage),

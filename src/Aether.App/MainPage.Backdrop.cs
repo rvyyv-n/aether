@@ -28,6 +28,10 @@ public sealed partial class MainPage
     /// <summary>Starts every transient overlay blur slot at zero opacity so its first reveal always fades in smoothly.</summary>
     private void InitializeBackdrop()
     {
+        if (VideoSurface is null)
+        {
+            return;
+        }
         VideoSurface.FadeBackdrop(BackdropSlot.Sidebar, false, 0);
         VideoSurface.FadeBackdrop(BackdropSlot.Clip, false, 0);
         VideoSurface.FadeBackdrop(BackdropSlot.Card, false, 0);
@@ -188,7 +192,7 @@ public sealed partial class MainPage
     /// <summary>Blurs behind the clip chip/drawer, dialog card, flyout, toast, and skip-chapter prompt.</summary>
     private void PostSurfaceRegions()
     {
-        if (!_backdropAllowed || !_isLoaded || !VideoSurface.IsLoaded)
+        if (!_backdropAllowed || !_isLoaded || VideoSurface is not { IsLoaded: true })
         {
             HideSurface(BackdropSlot.Clip);
             HideSurface(BackdropSlot.Card);
@@ -216,6 +220,10 @@ public sealed partial class MainPage
     /// </summary>
     private void PostClipRegion()
     {
+        if (VideoSurface is null)
+        {
+            return;
+        }
         int index = (int)BackdropSlot.Clip;
         if (ClipLayer is not { Visibility: Visibility.Visible }
             || ClipDrawer is not { Visibility: Visibility.Visible } clip
@@ -250,6 +258,10 @@ public sealed partial class MainPage
     /// <summary>Fades the Clips chip/drawer blur in lockstep with <see cref="ApplyChrome"/>.</summary>
     private void FadeClipBackdropForChrome(bool visible, double durationMilliseconds)
     {
+        if (VideoSurface is null)
+        {
+            return;
+        }
         int index = (int)BackdropSlot.Clip;
         if (!visible)
         {
@@ -298,6 +310,10 @@ public sealed partial class MainPage
 
     private void PostSurfaceRegion(BackdropSlot slot, FrameworkElement? surface)
     {
+        if (VideoSurface is null)
+        {
+            return;
+        }
         int index = (int)slot;
         bool visible = surface is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 };
         if (!visible || surface is null)
@@ -347,7 +363,7 @@ public sealed partial class MainPage
         }
         _surfaceShown[index] = false;
         _surfaceFadingOut[index] = true;
-        VideoSurface.FadeBackdrop(slot, false, durationMilliseconds);
+        VideoSurface?.FadeBackdrop(slot, false, durationMilliseconds);
     }
 
     private void HideSurface(BackdropSlot slot)
@@ -360,13 +376,17 @@ public sealed partial class MainPage
         _surfaceShown[index] = false;
         _surfaceFadingOut[index] = false;
         _postedSurfaceRegions[index] = default;
-        VideoSurface.SetBackdropActive(slot, false);
-        VideoSurface.FadeBackdrop(slot, false, 0);
+        VideoSurface?.SetBackdropActive(slot, false);
+        VideoSurface?.FadeBackdrop(slot, false, 0);
     }
 
     /// <summary>Where <paramref name="surface"/> sits over the video, in swap-chain pixels; null when it is out of the tree.</summary>
     private BackdropRegion? MeasureSurface(FrameworkElement surface)
     {
+        if (VideoSurface is null)
+        {
+            return null;
+        }
         float scaleX = VideoSurface.CompositionScaleX;
         float scaleY = VideoSurface.CompositionScaleY;
         Rect bounds;
@@ -394,13 +414,13 @@ public sealed partial class MainPage
     private void PostBackdropRegion()
     {
         PostSurfaceRegions();
-        if (!_backdropAllowed || !_isLoaded || !VideoSurface.IsLoaded)
+        if (!_backdropAllowed || !_isLoaded || VideoSurface is not { IsLoaded: true })
         {
             return;
         }
         PostSidebarRegion();
         PostSideRegion();
-        if (Osd.Visibility != Visibility.Visible || !Osd.IsLoaded)
+        if (Osd is not { Visibility: Visibility.Visible, IsLoaded: true })
         {
             return;
         }
@@ -427,7 +447,7 @@ public sealed partial class MainPage
     /// </summary>
     private void PostSidebarRegion()
     {
-        if (!_backdropAllowed || !_isLoaded || !VideoSurface.IsLoaded || Rail.Visibility != Visibility.Visible)
+        if (!_backdropAllowed || !_isLoaded || VideoSurface is not { IsLoaded: true } || Rail is not { Visibility: Visibility.Visible })
         {
             return;
         }

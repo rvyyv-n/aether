@@ -109,10 +109,10 @@ public sealed record AetherSettings
     public bool YtDlpAutoUpdate { get; init; } = true;
     /// <summary>Looks for a new Aether once a day. On by default, switchable in Settings › About (ADR-0021).</summary>
     public bool UpdatesAutoCheck { get; init; } = true;
-    /// <summary>Most data mpv buffers ahead (<c>demuxer-max-bytes</c>), in MiB.</summary>
     /// <summary>The link quality picker's remembered choice (a <c>QualityOption</c> key); empty means Auto.</summary>
     public string StreamQualityChoice { get; init; } = "";
-    public int NetworkCacheMegabytes { get; init; } = 150;
+    /// <summary>Most data mpv buffers ahead (<c>demuxer-max-bytes</c>), in MiB.</summary>
+    public int NetworkCacheMegabytes { get; init; } = 64;
     /// <summary>mpv <c>http-proxy</c>, e.g. <c>http://host:3128</c>; empty means none.</summary>
     public string HttpProxy { get; init; } = "";
     /// <summary>mpv <c>rtsp-transport</c>: <c>tcp</c>, <c>udp</c>, <c>http</c> or <c>udp_multicast</c>.</summary>

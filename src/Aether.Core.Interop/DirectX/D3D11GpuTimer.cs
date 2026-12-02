@@ -22,10 +22,12 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
         public nint Start;
         public nint End;
         public bool InFlight;
+        public GpuFrameTelemetry Telemetry;
     }
 
     private readonly nint _context;
     private readonly QuerySlot[] _slots;
+    private readonly GpuFrameTimeAccumulator? _accumulator;
     private int _writeIndex;
     private int _activeSlot = -1;
     private bool _disposed;
@@ -33,14 +35,16 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
     private double _totalMs;
     private double _maxMs;
     private long _sampleCount;
+    private long _droppedSlots;
     private long _lastMsBits = BitConverter.DoubleToInt64Bits(-1.0);
     private long _totalMsBits = BitConverter.DoubleToInt64Bits(0.0);
     private long _maxMsBits = BitConverter.DoubleToInt64Bits(0.0);
 
-    private D3D11GpuTimer(nint context, QuerySlot[] slots)
+    private D3D11GpuTimer(nint context, QuerySlot[] slots, GpuFrameTimeAccumulator? accumulator)
     {
         _context = context;
         _slots = slots;
+        _accumulator = accumulator;
     }
 
     ~D3D11GpuTimer() => ReleaseQueries();
@@ -73,11 +77,13 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
 
     public long SampleCount => Volatile.Read(ref _sampleCount);
 
+    public long DroppedSlotCount => Volatile.Read(ref _droppedSlots);
+
     /// <summary>
     /// Creates the 4-frame query ring on <paramref name="device"/>. Returns null if the driver refuses
     /// timestamp queries instead of failing video playback.
     /// </summary>
-    public static D3D11GpuTimer? TryCreate(D3D11DeviceManager device)
+    public static D3D11GpuTimer? TryCreate(D3D11DeviceManager device, GpuFrameTimeAccumulator? accumulator = null)
     {
         ArgumentNullException.ThrowIfNull(device);
         nint devPtr = device.DevicePointer;
@@ -99,7 +105,7 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
                     return null;
                 }
             }
-            return new D3D11GpuTimer(ctxPtr, slots);
+            return new D3D11GpuTimer(ctxPtr, slots, accumulator);
         }
         catch
         {
@@ -130,6 +136,7 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
         ref QuerySlot slot = ref _slots[_writeIndex];
         if (slot.InFlight)
         {
+            Volatile.Write(ref _droppedSlots, _droppedSlots + 1);
             return false;
         }
 
@@ -140,7 +147,10 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
     }
 
     /// <summary>Closes the bracket started by <see cref="TryBeginFrame"/> and marks the slot in flight. Zero allocations.</summary>
-    public void EndFrame()
+    public void EndFrame() => EndFrame(default);
+
+    /// <summary>Closes the bracket started by <see cref="TryBeginFrame"/> with attribution metadata. Zero allocations.</summary>
+    public void EndFrame(in GpuFrameTelemetry telemetry)
     {
         if (_disposed || _activeSlot < 0)
         {
@@ -148,6 +158,7 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
         }
 
         ref QuerySlot slot = ref _slots[_activeSlot];
+        slot.Telemetry = telemetry;
         EndQuery(_context, slot.End);
         EndQuery(_context, slot.Disjoint);
         slot.InFlight = true;
@@ -210,6 +221,7 @@ public sealed unsafe class D3D11GpuTimer : IDisposable
             }
 
             double ms = (endTs - startTs) * 1000.0 / disjoint.Frequency;
+            _accumulator?.Record(ms, in slot.Telemetry);
             long nextCount = _sampleCount + 1;
             _totalMs += ms;
             if (ms > _maxMs || _sampleCount == 0)

@@ -252,6 +252,7 @@ public class ServerTests
 
         Assert.True(res.Headers.CacheControl?.NoStore);
         Assert.Equal("nosniff", Assert.Single(res.Headers.GetValues("X-Content-Type-Options")));
+        Assert.Equal("DENY", Assert.Single(res.Headers.GetValues("X-Frame-Options")));
         Assert.Equal("no-referrer", Assert.Single(res.Headers.GetValues("Referrer-Policy")));
         string csp = Assert.Single(res.Headers.GetValues("Content-Security-Policy"));
         Assert.Contains("default-src 'self'", csp);
@@ -259,6 +260,10 @@ public class ServerTests
         Assert.Contains("img-src 'self' data:", csp);
         Assert.Contains("style-src 'unsafe-inline'", csp);
         Assert.Contains("script-src 'unsafe-inline'", csp);
+        Assert.Contains("object-src 'none'", csp);
+        Assert.Contains("frame-ancestors 'none'", csp);
+        Assert.Contains("base-uri 'none'", csp);
+        Assert.Contains("form-action 'none'", csp);
 
         string html = await res.Content.ReadAsStringAsync();
         Assert.Contains("mediaSession", html);
@@ -270,8 +275,46 @@ public class ServerTests
         Assert.Contains("gesture-layer", html);
         Assert.Contains("webkitEnterFullscreen", html);
         Assert.Contains("role=\"alert\"", html);
+        Assert.DoesNotContain("__AETHER_", html, StringComparison.Ordinal);
         Assert.DoesNotContain("http://", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("https://", html, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("/watch", true, HttpStatusCode.OK)]
+    [InlineData("/stream/video", true, HttpStatusCode.OK)]
+    [InlineData("/ping", true, HttpStatusCode.NoContent)]
+    [InlineData("/favicon.svg", false, HttpStatusCode.OK)]
+    [InlineData("/watch", false, HttpStatusCode.Unauthorized)]
+    public async Task AllEndpoints_IncludeHardenedSecurityHeaders(string path, bool withToken, HttpStatusCode expectedStatus)
+    {
+        await using var s = await RunningServer.StartAsync();
+        string requestPath = withToken ? $"{path}?t={s.Token}" : path;
+        var res = await s.Http.GetAsync(s.Url(requestPath));
+        Assert.Equal(expectedStatus, res.StatusCode);
+
+        Assert.True(res.Headers.CacheControl?.NoStore);
+        Assert.Equal("nosniff", Assert.Single(res.Headers.GetValues("X-Content-Type-Options")));
+        Assert.Equal("DENY", Assert.Single(res.Headers.GetValues("X-Frame-Options")));
+        Assert.Equal("no-referrer", Assert.Single(res.Headers.GetValues("Referrer-Policy")));
+        string csp = Assert.Single(res.Headers.GetValues("Content-Security-Policy"));
+        Assert.Contains("frame-ancestors 'none'", csp);
+        Assert.Contains("base-uri 'none'", csp);
+        Assert.Contains("form-action 'none'", csp);
+    }
+
+    [Fact]
+    public void WatchPage_Build_PreventsTemplatePlaceholderInjection()
+    {
+        const string token = "SECRET_TOKEN_9999";
+        const string injectedTitle = "Demo __AETHER_JS_TOKEN__ __AETHER_JS_MIME__";
+        string html = WatchPage.Build(token, "video/mp4", injectedTitle);
+
+        Assert.Contains($"<title>{WebUtility.HtmlEncode(injectedTitle)}</title>", html);
+        Assert.Contains($"var pageTitle = '{JavaScriptEncoder.Default.Encode(injectedTitle)}';", html);
+        // The secret token must appear only once (in the token assignment), never leaked into the title.
+        int tokenOccurrences = html.Split(token, StringSplitOptions.None).Length - 1;
+        Assert.Equal(1, tokenOccurrences);
     }
 
     [Fact]

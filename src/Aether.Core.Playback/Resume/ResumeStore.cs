@@ -84,9 +84,10 @@ public sealed class ResumeStore(ISettingsStorage storage)
     /// <summary>Records where the file was left, or forgets it when the position is not worth resuming.</summary>
     public void Save(string location, double position, double duration, DateTimeOffset savedAt) => Update(entries =>
     {
-        ResumeEntry[] others = entries.Where(e => !SameLocation(e.Location, location)).ToArray();
+        string normalized = WebLink.IsValid(location) ? location : MediaPaths.ToDisplayPath(location);
+        ResumeEntry[] others = entries.Where(e => !SameLocation(e.Location, normalized)).ToArray();
         return IsWorthResuming(position, duration)
-            ? Prune([.. others, new ResumeEntry(location, position, duration, savedAt)])
+            ? Prune([.. others, new ResumeEntry(normalized, position, duration, savedAt)])
             : others;
     });
 
@@ -123,7 +124,8 @@ public sealed class ResumeStore(ISettingsStorage storage)
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    private static bool SameLocation(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    private static bool SameLocation(string a, string b) =>
+        string.Equals(MediaPaths.ToDisplayPath(a), MediaPaths.ToDisplayPath(b), StringComparison.OrdinalIgnoreCase);
 
     internal static string Serialize(IReadOnlyList<ResumeEntry> entries)
     {

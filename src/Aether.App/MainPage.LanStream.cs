@@ -52,10 +52,6 @@ public sealed partial class MainPage
     /// <summary>Waits up to <paramref name="timeoutMilliseconds"/> for a stopping server to let go of its port.</summary>
     internal static void WaitForLanServerStop(int timeoutMilliseconds) => s_lanServerStopping.Wait(timeoutMilliseconds);
 
-    private void InitializeLanStream()
-    {
-    }
-
     private void EnsureLanStreamOverlay()
     {
         if (LanStreamOverlay is not null)
@@ -503,7 +499,13 @@ public sealed partial class MainPage
 
     private void ApplyLanStreamShortcutLabels()
     {
-        CtxStream.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.ToggleLanStream);
-        ToolTipService.SetToolTip(RailStream, Tip("Rail_Stream", ShortcutAction.ToggleLanStream));
+        if (_ctxStream is not null)
+        {
+            _ctxStream.KeyboardAcceleratorTextOverride = App.Shortcuts.Describe(ShortcutAction.ToggleLanStream);
+        }
+        if (RailStream is not null)
+        {
+            ToolTipService.SetToolTip(RailStream, Tip("Rail_Stream", ShortcutAction.ToggleLanStream));
+        }
     }
 }

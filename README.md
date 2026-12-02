@@ -73,7 +73,7 @@ Scrubbing, stepping frame by frame, cutting clips, and jumping through 144–360
 ## Features
 
 ### Playback, previews & navigation
-- **High-refresh pacing & resume:** Direct hardware decoding straight to a Direct3D 11 swap chain, synced to fractional and high-refresh monitors, with automatic per-file and per-link resume.
+- **High-refresh pacing & resume:** Direct hardware decoding straight to a Direct3D 11 swap chain with high-resolution target-time pacing, Windows long-path (`>260`-character) media support, and automatic per-file and per-link resume.
 - **Seek-bar hover previews:** Hover or drag across the timeline for thumbnail previews on local videos (lazy background decoder with LRU cache) and YouTube storyboards, automatically paused on live streams.
 - **Chapter quick-jump:** Press <kbd>C</kbd>, open the right-click or `⋯` menu, or enable the Chapters bar button to jump through timestamped chapters.
 - **Home Recents shelf:** Resume recent local files and links from a minimalist 3-card 16:9 thumbnail grid with duration badges, progress hairlines, and quick hover actions.
@@ -92,7 +92,7 @@ Scrubbing, stepping frame by frame, cutting clips, and jumping through 144–360
 
 ### Sound, subtitles & transcripts
 - **Audio shaping:** 10-band equalizer with presets (Flat, Bass boost, Vocal, Treble boost, Rock, Electronic, Cinema), Night mode to lift quiet dialogue, and a multi-track mixer for multi-channel recordings (game, mic, chat, music).
-- **Live output switching:** Pick any active Windows audio endpoint inside the Audio & Subtitles flyout or **Settings › Audio** without changing Windows' system default.
+- **Live output switching:** Pick any active Windows audio endpoint inside the Audio & Subtitles flyout or **Settings › Audio** without changing Windows' system default, with automatic fallback if a headset or DAC is unplugged and restoration when reconnected.
 - **Smart subtitles:** Auto-detects nearby subtitle files even with fuzzy names, supports **two simultaneous subtitles** (bottom + top) for language learning, nudges sync by 50 ms with <kbd>[</kbd> / <kbd>]</kbd>, and ships four readable fonts (Inter, Lexend, Atkinson Hyperlegible Next, Source Sans 3).
 - **Searchable transcript:** Press <kbd>Ctrl</kbd>+<kbd>T</kbd> to search every subtitle line and click any entry to jump straight to that moment.
 
@@ -149,10 +149,10 @@ Every shortcut can be customized in **Settings › Shortcuts**.
 
 Aether is written in C# on **.NET 10** and **WinUI 3** (`x64`), combining [libmpv](https://mpv.io) with Direct3D 11 / ANGLE GPU interop and source-generated `[LibraryImport]` P/Invoke bindings:
 
-- **Direct-to-backbuffer fast path:** Bypasses offscreen frame copies whenever no frosted overlay is visible, keeping normal playback lean and smooth.
-- **Batched GPU backdrop blur:** Multi-card Gaussian blur runs on the render thread in ~0.08 ms at 1080p, synced to card bounds, opacity fades, and corner radii.
-- **Zero-allocation render loop & live GPU metrics:** `MpvRenderLoop` allocates nothing per frame and reports live GPU frame time (ms) via Direct3D 11 timestamp queries in Diagnostics (<kbd>Ctrl</kbd>+<kbd>I</kbd>).
-- **Deferred UI loading:** Non-initial drawers, flyouts, overlays, and settings styles load on first use (~347 ms warm ReadyToRun startup).
+- **Direct-to-backbuffer & paced rendering:** Bypasses offscreen frame copies whenever no frosted overlay is visible and paces frames on an interruptible high-resolution timer outside the GPU timing bracket (~3.4–4.0 ms steady-state GPU p99 at 1080p60).
+- **Pre-warmed GPU backdrop blur:** Multi-card Gaussian blur shaders pre-warm at device init and run on the render thread in ~0.06–0.09 ms at 1080p with zero mid-playback allocations, synced to card bounds, opacity fades, and corner radii.
+- **Zero-allocation render loop & live GPU metrics:** `MpvRenderLoop` allocates nothing per frame and reports live GPU frame time (ms) via Direct3D 11 timestamp queries in Diagnostics (<kbd>Ctrl</kbd>+<kbd>I</kbd>), backed by Win32 Job Objects for clean subprocess teardown.
+- **Deferred UI & native loading:** Non-initial drawers, flyouts, overlays, settings styles, and `libmpv` load on first use (~251 ms warm ReadyToRun startup, ~172 ms Native AOT; ~44–52 MB idle private RAM and ~30% leaner playback memory).
 
 | Project | Responsibility |
 |:---|:---|
@@ -161,7 +161,7 @@ Aether is written in C# on **.NET 10** and **WinUI 3** (`x64`), combining [libmp
 | `src/Aether.Core.Interop` | Native AOT `[LibraryImport]` bindings for libmpv, Direct3D 11, ANGLE EGL, and Win32 |
 | `src/Aether.PvP.Review` | Frame stepping, zero-decode keyframe probing, and lossless / GPU FFmpeg clipping |
 | `src/Aether.Server.LanHost` | Embedded Kestrel HTTP 206 LAN streaming host, QR pairing, and `/watch` mobile player |
-| `tests/*` | 2,000+ xUnit unit & integration tests plus live FlaUI (UIA3) end-to-end UI automation |
+| `tests/*` | 2,150+ xUnit unit & integration tests plus live FlaUI (UIA3) end-to-end UI & soak automation |
 
 Architectural decisions are documented in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 

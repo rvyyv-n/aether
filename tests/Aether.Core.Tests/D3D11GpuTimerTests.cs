@@ -99,7 +99,8 @@ public unsafe class D3D11GpuTimerTests
 
         using var device = D3D11DeviceManager.Create();
         using var presenter = new DxgiPresenter(device, new DxgiPresenterOptions { Width = 64, Height = 64 });
-        using D3D11GpuTimer? timer = D3D11GpuTimer.TryCreate(device);
+        var accumulator = new GpuFrameTimeAccumulator();
+        using D3D11GpuTimer? timer = D3D11GpuTimer.TryCreate(device, accumulator);
         Assert.NotNull(timer);
 
         // Warm up once before measuring.

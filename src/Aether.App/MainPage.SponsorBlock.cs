@@ -11,9 +11,10 @@ namespace Aether_App;
 /// </summary>
 public sealed partial class MainPage
 {
-    private static readonly HttpClient SponsorHttp = CreateSponsorHttp();
+    private static readonly Lazy<HttpClient> SponsorHttp = new(CreateSponsorHttp);
 
     private readonly SegmentSkipper _segmentSkipper = new();
+    private IReadOnlyList<SponsorSegment> _sponsorSegments = [];
     private CancellationTokenSource? _sponsorWork;
 
     /// <summary>The segment playing now when Skip automatically is off, for the Skip button; null otherwise.</summary>
@@ -54,7 +55,7 @@ public sealed partial class MainPage
         IReadOnlyList<SponsorSegment> segments;
         try
         {
-            segments = await SponsorBlock.FetchAsync(SponsorHttp, id, SponsorBlock.ParseCategories(settings.SponsorBlockCategories), work.Token);
+            segments = await SponsorBlock.FetchAsync(SponsorHttp.Value, id, SponsorBlock.ParseCategories(settings.SponsorBlockCategories), work.Token);
         }
         catch (OperationCanceledException)
         {
@@ -68,9 +69,13 @@ public sealed partial class MainPage
 
     private void ShowSponsorSegments(IReadOnlyList<SponsorSegment> segments)
     {
+        _sponsorSegments = segments;
         _segmentSkipper.Reset(segments);
         _sponsorOffer = null;
-        SeekBar.SkipSegments = segments;
+        if (SeekBar is not null)
+        {
+            SeekBar.SkipSegments = segments;
+        }
     }
 
     private void OnSponsorPosition(PlayerViewModel vm)

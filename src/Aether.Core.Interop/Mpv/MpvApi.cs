@@ -12,6 +12,12 @@ public static unsafe partial class MpvApi
     [LibraryImport(LibMpv, EntryPoint = "mpv_client_api_version")]
     public static partial ulong ClientApiVersion();
 
+    [LibraryImport(LibMpv, EntryPoint = "mpv_get_time_us")]
+    public static partial long GetTimeMicroseconds(IntPtr handle);
+
+    [LibraryImport(LibMpv, EntryPoint = "mpv_get_time_ns")]
+    public static partial long GetTimeNanoseconds(IntPtr handle);
+
     /// <summary>Static string for an <c>mpv_error</c> code; never freed.</summary>
     [LibraryImport(LibMpv, EntryPoint = "mpv_error_string")]
     public static partial byte* ErrorString(int error);
@@ -73,6 +79,9 @@ public static unsafe partial class MpvApi
 
     [LibraryImport(LibMpv, EntryPoint = "mpv_render_context_update")]
     public static partial ulong RenderContextUpdate(IntPtr ctx);
+
+    [LibraryImport(LibMpv, EntryPoint = "mpv_render_context_get_info")]
+    public static partial int RenderContextGetInfo(IntPtr ctx, MpvRenderParam param);
 
     [LibraryImport(LibMpv, EntryPoint = "mpv_render_context_report_swap")]
     public static partial void RenderContextReportSwap(IntPtr ctx);

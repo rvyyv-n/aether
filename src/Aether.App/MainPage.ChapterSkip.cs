@@ -102,6 +102,7 @@ public sealed partial class MainPage
         {
             return;
         }
+        App.EnsurePlayerStylesLoaded();
         FindName(nameof(SkipChapterLayer));
         if (SkipChapterLayer is not null)
         {
@@ -120,7 +121,7 @@ public sealed partial class MainPage
         ChapterSkipOffer? offer = CurrentSkipOffer ?? SponsorSkipOffer;
         double position = _session?.ViewModel.Position ?? 0;
         bool wanted = _skipPrompt.Update(offer?.Target, position, _chrome.IsVisible || _pointerOnSkipChapter);
-        bool blocked = IsPictureInPicture || _settingsShown || Osd.Visibility != Visibility.Visible
+        bool blocked = IsPictureInPicture || _settingsShown || Osd is not { Visibility: Visibility.Visible }
             || (_chrome.Holds & (ChromeHolds.Flyout | ChromeHolds.Dialog | ChromeHolds.Tour | ChromeHolds.Drawer)) != 0;
         bool show = wanted && !blocked && offer is not null;
         if (!show && SkipChapterLayer is null)
@@ -192,7 +193,8 @@ public sealed partial class MainPage
         }
         const double BottomMargin = 24;
         double gap = _osdGap > 0 ? _osdGap : Motion.Token("AetherSizeOsdGap");
-        double bottom = controls ? BottomMargin + Osd.Height + gap + (chip > 0 ? chip + gap : 0) : BottomMargin;
+        double osdHeight = Osd?.Height ?? 0;
+        double bottom = controls ? BottomMargin + osdHeight + gap + (chip > 0 ? chip + gap : 0) : BottomMargin;
         if (ToastLayer is { Visibility: Visibility.Visible } toastLayer)
         {
             double toastHalf = Math.Min(toastLayer.ActualWidth, Motion.Token("AetherSizeToastMaxWidth")) / 2;

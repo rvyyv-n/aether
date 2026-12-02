@@ -26,6 +26,9 @@ public sealed partial class MainPage
     private const double RailProximityWidth = 96;
     // Extra margin around the open rail where pointer motion keeps it open (covers the handle-click zone on the left).
     private const double RailCorridorPadding = 16;
+    private const double RailDefaultWidth = 48;
+    private const double RailDefaultHeight = 208;
+    private const double RailDefaultLeftMargin = 16;
     private static readonly Vector3 RailHandleHiddenOffset = new(-6, 0, 0);
 
     private readonly HoverRail _rail = new();
@@ -43,6 +46,8 @@ public sealed partial class MainPage
     private bool _railNearEdge;
     private bool _railInCorridor;
     private bool _pointerHeld;
+    private bool _railHandleWired;
+    private bool _railWired;
 
     /// <summary>
     /// Off removes the sidebar altogether: no chevron handle, no shortcut, and an open one closes. For screens that
@@ -64,32 +69,65 @@ public sealed partial class MainPage
     private void InitializeRail()
     {
         _railSlide.Changed += (_, _) => ApplyRailSlide();
-        ApplyRailSlide();
-        RailHandle.Translation = RailHandleHiddenOffset;
-        // Starts hidden; the bar's blur starts shown, the sidebar's must not.
-        VideoSurface.FadeBackdrop(BackdropSlot.Sidebar, false, 0);
-        _railTimer = DispatcherQueue.CreateTimer();
-        _railTimer.IsRepeating = false;
-        _railTimer.Tick += OnRailTimerTick;
         // A held button is a drag of some kind (seek bar, selection, window): the rail must not open under it.
         // Presses starting on the chevron handle or inside the open rail are explicit rail interactions, not drags.
         AddHandler(PointerPressedEvent, new PointerEventHandler(OnPageRailPointerPressed), handledEventsToo: true);
         AddHandler(PointerReleasedEvent, new PointerEventHandler((_, _) => SetPointerHeld(false)), handledEventsToo: true);
         AddHandler(PointerCaptureLostEvent, new PointerEventHandler((_, _) => SetPointerHeld(false)), handledEventsToo: true);
+    }
 
-        AutomationProperties.SetName(Rail, AppStrings.Get("Rail_Name"));
+    private void EnsureRailHandle()
+    {
+        if (RailHandle is not null && _railHandleWired)
+        {
+            return;
+        }
+        FindName(nameof(RailHandle));
+        if (RailHandle is null || _railHandleWired)
+        {
+            return;
+        }
+        _railHandleWired = true;
+        RailHandle.Translation = RailHandleHiddenOffset;
         AutomationProperties.SetName(RailHandle, AppStrings.Get("Rail_Open"));
         ToolTipService.SetToolTip(RailHandle, AppStrings.Get("Rail_Open"));
+        PressFeedback.Attach(RailHandle);
+        ApplyRailLookMode(LookCornerRadii.For(_nativeLook ? LookModes.Native : LookModes.Aether));
+        ApplyRailShortcutLabels();
+        _lastPlacedHandleTop = double.NaN;
+        PlaceRail();
+        SyncRail();
+    }
+
+    private void EnsureRail()
+    {
+        if (Rail is not null && _railWired)
+        {
+            return;
+        }
+        App.EnsurePlayerStylesLoaded();
+        FindName(nameof(Rail));
+        if (Rail is null || _railWired)
+        {
+            return;
+        }
+        _railWired = true;
+        AutomationProperties.SetName(Rail, AppStrings.Get("Rail_Name"));
         LabelRailItem(RailPlayer, AppStrings.Get("Rail_Player"));
         LabelRailItem(RailClips, AppStrings.Get("Rail_Clips"));
         LabelRailItem(RailQueue, AppStrings.Get("Rail_Queue"));
         LabelRailItem(RailStream, AppStrings.Get("Rail_Stream"));
         LabelRailItem(RailSettings, AppStrings.Get("Rail_Settings"));
-        PressFeedback.Attach(RailHandle);
         foreach (UIElement item in new UIElement[] { RailPlayer, RailClips, RailQueue, RailStream, RailSettings })
         {
             PressFeedback.Attach(item);
         }
+        ApplyRailLookMode(LookCornerRadii.For(_nativeLook ? LookModes.Native : LookModes.Aether));
+        ApplyRailShortcutLabels();
+        ApplyLanStreamShortcutLabels();
+        _lastPlacedRailTop = double.NaN;
+        PlaceRail();
+        ApplyRailSlide();
     }
 
     private static void LabelRailItem(Button item, string label)
@@ -101,15 +139,28 @@ public sealed partial class MainPage
     /// <summary>Settings and the chevron handle show their shortcuts; called again when shortcuts change.</summary>
     private void ApplyRailShortcutLabels()
     {
-        ToolTipService.SetToolTip(RailSettings, Tip("Rail_Settings", ShortcutAction.Settings));
-        ToolTipService.SetToolTip(RailHandle, Tip("Rail_Open", ShortcutAction.Sidebar));
+        if (RailSettings is not null)
+        {
+            ToolTipService.SetToolTip(RailSettings, Tip("Rail_Settings", ShortcutAction.Settings));
+        }
+        if (RailHandle is not null)
+        {
+            ToolTipService.SetToolTip(RailHandle, Tip("Rail_Open", ShortcutAction.Sidebar));
+        }
     }
 
     private void ApplyRailLookMode(LookCornerRadii radii)
     {
+        if (RailHandle is not null)
+        {
+            double handleRadius = _nativeLook ? 8 : 12;
+            RailHandle.CornerRadius = new CornerRadius(0, handleRadius, handleRadius, 0);
+        }
+        if (Rail is null)
+        {
+            return;
+        }
         Rail.CornerRadius = new CornerRadius(radii.Transport);
-        double handleRadius = _nativeLook ? 8 : 12;
-        RailHandle.CornerRadius = new CornerRadius(0, handleRadius, handleRadius, 0);
         var itemRadius = new CornerRadius(radii.SidebarItem);
         foreach (Button item in new[] { RailPlayer, RailClips, RailQueue, RailStream, RailSettings })
         {
@@ -119,7 +170,9 @@ public sealed partial class MainPage
 
     private void OnPageRailPointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (e.OriginalSource is DependencyObject source && (IsDescendantOf(source, RailHandle) || IsDescendantOf(source, Rail)))
+        if (e.OriginalSource is DependencyObject source
+            && ((RailHandle is not null && IsDescendantOf(source, RailHandle))
+                || (Rail is not null && IsDescendantOf(source, Rail))))
         {
             return;
         }
@@ -153,6 +206,7 @@ public sealed partial class MainPage
         double top = TitleBar.Visibility == Visibility.Visible ? TitleBar.Height : 0;
         bool nearEdge = position.Y >= top && position.X <= RailProximityWidth;
         bool inCorridor = _rail.IsOpen
+            && Rail is not null
             && position.X <= Rail.Margin.Left + Rail.Width + RailCorridorPadding
             && position.Y >= _railTop - RailCorridorPadding
             && position.Y <= _railTop + Rail.Height + RailCorridorPadding;
@@ -263,6 +317,10 @@ public sealed partial class MainPage
         NotifyActivity(); // the sidebar lives with the chrome, so wake it first
         _rail.Toggle();
         SyncRail();
+        if (_rail.IsOpen && RailPlayer is not null)
+        {
+            RailPlayer.Focus(FocusState.Keyboard);
+        }
     }
 
     /// <summary>Esc and the items close it at once and give the keyboard back to the page. True if it was open.</summary>
@@ -286,7 +344,7 @@ public sealed partial class MainPage
     /// </summary>
     private void SyncRail(bool applyChrome = true)
     {
-        if (_fader is null || _railTimer is null)
+        if (!_isLoaded)
         {
             return;
         }
@@ -294,56 +352,76 @@ public sealed partial class MainPage
         _rail.SetAvailable(available);
         _rail.SetDragging(_dragging || _pointerHeld || (ClipDrawer?.IsDraggingOut == true));
 
-        if (!available || _rail.IsOpen)
+        if (RailHandle is not null)
         {
-            _railHandleShown = false;
-            RailHandle.OpacityTransition = null;
-            RailHandle.TranslationTransition = null;
-            RailHandle.Opacity = 0;
-            RailHandle.Translation = RailHandleHiddenOffset;
-            RailHandle.IsHitTestVisible = false;
-            RailHandle.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            RailHandle.Visibility = Visibility.Visible;
-            bool showHandle = _rail.IsHandleVisible;
-            if (showHandle != _railHandleShown)
+            if (!available || _rail.IsOpen)
             {
-                _railHandleShown = showHandle;
-                TimeSpan duration = TimeSpan.FromMilliseconds(Motion.Token(showHandle ? "AetherMotionChromeShowMilliseconds" : "AetherMotionFastMilliseconds"));
-                RailHandle.OpacityTransition = Motion.AnimationsEnabled ? new ScalarTransition { Duration = duration } : null;
-                RailHandle.TranslationTransition = Motion.AnimationsEnabled ? new Vector3Transition { Duration = duration } : null;
-                RailHandle.Opacity = showHandle ? 1 : 0;
-                RailHandle.Translation = showHandle ? Vector3.Zero : RailHandleHiddenOffset;
-                RailHandle.IsHitTestVisible = showHandle;
+                _railHandleShown = false;
+                RailHandle.OpacityTransition = null;
+                RailHandle.TranslationTransition = null;
+                RailHandle.Opacity = 0;
+                RailHandle.Translation = RailHandleHiddenOffset;
+                RailHandle.IsHitTestVisible = false;
+                RailHandle.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                RailHandle.Visibility = Visibility.Visible;
+                bool showHandle = _rail.IsHandleVisible;
+                if (showHandle != _railHandleShown)
+                {
+                    _railHandleShown = showHandle;
+                    TimeSpan duration = TimeSpan.FromMilliseconds(Motion.Token(showHandle ? "AetherMotionChromeShowMilliseconds" : "AetherMotionFastMilliseconds"));
+                    RailHandle.OpacityTransition = Motion.AnimationsEnabled ? new ScalarTransition { Duration = duration } : null;
+                    RailHandle.TranslationTransition = Motion.AnimationsEnabled ? new Vector3Transition { Duration = duration } : null;
+                    RailHandle.Opacity = showHandle ? 1 : 0;
+                    RailHandle.Translation = showHandle ? Vector3.Zero : RailHandleHiddenOffset;
+                    RailHandle.IsHitTestVisible = showHandle;
+                }
             }
         }
 
         if (_rail.IsOpen != _railShown)
         {
+            ChromeFader fader = EnsureFader();
             _railShown = _rail.IsOpen;
             if (_railShown)
             {
-                RailClips.IsEnabled = HasVideo && App.Clips.Items.Count > 0; // as the right-click menu's Clips
-                _fader.Enter(Rail, null);
-                _railSlide.AnimateTo(1, Motion.Token("AetherMotionQuickInMilliseconds"), Motion.EaseOut);
-                VideoSurface.SetBackdropActive(BackdropSlot.Sidebar, _backdropAllowed);
-                VideoSurface.FadeBackdrop(BackdropSlot.Sidebar, true, _fader.RevealDurationMilliseconds(true));
-                PostSidebarRegion();
+                EnsureRail();
+                if (Rail is null)
+                {
+                    _railShown = false;
+                    _rail.Close();
+                }
+                else
+                {
+                    if (HasVideo)
+                    {
+                        App.EnsureClipsLoaded();
+                    }
+                    RailClips.IsEnabled = HasVideo && App.Clips.Items.Count > 0; // as the right-click menu's Clips
+                    fader.Enter(Rail, null);
+                    _railSlide.AnimateTo(1, Motion.Token("AetherMotionQuickInMilliseconds"), Motion.EaseOut);
+                    VideoSurface?.SetBackdropActive(BackdropSlot.Sidebar, _backdropAllowed);
+                    VideoSurface?.FadeBackdrop(BackdropSlot.Sidebar, true, fader.RevealDurationMilliseconds(true));
+                    PostSidebarRegion();
+                }
             }
             else
             {
-                _fader.Exit(Rail, null, () =>
+                if (Rail is not null)
                 {
-                    if (!_railShown)
+                    fader.Exit(Rail, null, () =>
                     {
-                        _postedSidebarBackdrop = default;
-                        VideoSurface.SetBackdropActive(BackdropSlot.Sidebar, false);
-                    }
-                });
+                        if (!_railShown)
+                        {
+                            _postedSidebarBackdrop = default;
+                            VideoSurface?.SetBackdropActive(BackdropSlot.Sidebar, false);
+                        }
+                    });
+                }
                 _railSlide.AnimateTo(0, Motion.Token("AetherMotionQuickOutMilliseconds"), Motion.EaseIn);
-                VideoSurface.FadeBackdrop(BackdropSlot.Sidebar, false, _fader.RevealDurationMilliseconds(false));
+                VideoSurface?.FadeBackdrop(BackdropSlot.Sidebar, false, fader.RevealDurationMilliseconds(false));
             }
         }
 
@@ -359,12 +437,18 @@ public sealed partial class MainPage
 
         if (_rail.DueIn is { } due)
         {
+            if (_railTimer is null)
+            {
+                _railTimer = DispatcherQueue.CreateTimer();
+                _railTimer.IsRepeating = false;
+                _railTimer.Tick += OnRailTimerTick;
+            }
             _railTimer.Interval = due;
             _railTimer.Start();
         }
         else
         {
-            _railTimer.Stop();
+            _railTimer?.Stop();
         }
     }
 
@@ -376,22 +460,30 @@ public sealed partial class MainPage
     {
         double top = TitleBar.Visibility == Visibility.Visible ? TitleBar.Height : 0;
         double bottom = ActualHeight;
-        double y = top + ((bottom - top - Rail.Height) / 2);
-        if (Osd.Visibility == Visibility.Visible)
+        double railHeight = Rail?.Height ?? RailDefaultHeight;
+        double y = top + ((bottom - top - railHeight) / 2);
+        if (Osd is { Visibility: Visibility.Visible } osd)
         {
-            y = Math.Min(y, bottom - Osd.Margin.Bottom - Osd.Height - RailInset - Rail.Height);
+            y = Math.Min(y, bottom - osd.Margin.Bottom - osd.Height - RailInset - railHeight);
         }
         bool fits = y >= top + RailInset;
         double railTop = Math.Max(y, top + RailInset);
-        double handleTop = railTop + ((Rail.Height - RailHandle.Height) / 2);
+        double handleHeight = RailHandle?.Height ?? 52;
+        double handleTop = railTop + ((railHeight - handleHeight) / 2);
         _railTop = railTop;
 
         if (railTop != _lastPlacedRailTop || handleTop != _lastPlacedHandleTop)
         {
             _lastPlacedRailTop = railTop;
             _lastPlacedHandleTop = handleTop;
-            RailHandle.Margin = new Thickness(0, handleTop, 0, 0);
-            Rail.Margin = new Thickness(Rail.Margin.Left, railTop, 0, 0);
+            if (RailHandle is not null)
+            {
+                RailHandle.Margin = new Thickness(0, handleTop, 0, 0);
+            }
+            if (Rail is not null)
+            {
+                Rail.Margin = new Thickness(Rail.Margin.Left, railTop, 0, 0);
+            }
         }
         if (fits != _railFits)
         {
@@ -401,10 +493,15 @@ public sealed partial class MainPage
     }
 
     /// <summary>Where the slide has put the card: from its own width plus margin off the left edge, to nothing.</summary>
-    private double RailSlideOffset => -(1 - _railSlide.Value) * (Rail.Width + Rail.Margin.Left);
+    private double RailSlideOffset =>
+        -(1 - _railSlide.Value) * ((Rail?.Width ?? RailDefaultWidth) + (Rail?.Margin.Left ?? RailDefaultLeftMargin));
 
     private void ApplyRailSlide()
     {
+        if (Rail is null)
+        {
+            return;
+        }
         Rail.Translation = new Vector3((float)RailSlideOffset, 0, 0);
         PostSidebarRegion();
     }

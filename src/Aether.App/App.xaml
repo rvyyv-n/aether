@@ -7,7 +7,7 @@
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
-                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+                <!-- XamlControlsResources is merged lazily by App.EnsureXamlControlsLoaded() once any WinUI control surface realizes. -->
                 <ResourceDictionary Source="ms-appx:///Theme/DesignTokens.xaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>

@@ -16,7 +16,10 @@ public class MpvContextTests
         var options = new MpvContextOptions();
 
         Assert.Equal("d3d11va", options.HardwareDecoder);
-        Assert.Equal("512MiB", options.BackBufferSize);
+        Assert.Equal("64MiB", options.DemuxerMaxBytes);
+        Assert.Equal("32MiB", options.BackBufferSize);
+        Assert.Equal(4, options.DecoderThreads);
+        Assert.Equal(2, options.HwdecExtraFrames);
         Assert.True(options.VideoLatencyHacks);
         Assert.Empty(options.AdditionalOptions);
     }
@@ -26,10 +29,10 @@ public class MpvContextTests
     {
         IReadOnlyList<KeyValuePair<string, string>> options = MpvContext.BuildOptions();
 
-        Assert.Equal(12, options.Count);
+        Assert.Equal(15, options.Count);
         Assert.Equal(new KeyValuePair<string, string>("vo", "libmpv"), options[0]);
         Assert.Equal(new KeyValuePair<string, string>("hwdec", "d3d11va"), options[1]);
-        Assert.Equal(new KeyValuePair<string, string>("demuxer-max-back-bytes", "512MiB"), options[2]);
+        Assert.Equal(new KeyValuePair<string, string>("demuxer-max-back-bytes", "32MiB"), options[2]);
         Assert.Equal(new KeyValuePair<string, string>("video-latency-hacks", "yes"), options[3]);
         Assert.Equal(new KeyValuePair<string, string>("config", "no"), options[4]);
         Assert.Equal(new KeyValuePair<string, string>("terminal", "no"), options[5]);
@@ -39,6 +42,23 @@ public class MpvContextTests
         Assert.Equal(new KeyValuePair<string, string>("idle", "yes"), options[9]);
         Assert.Equal(new KeyValuePair<string, string>("keep-open", "yes"), options[10]);
         Assert.Equal(new KeyValuePair<string, string>("keepaspect", "no"), options[11]);
+        Assert.Equal(new KeyValuePair<string, string>("demuxer-max-bytes", "64MiB"), options[12]);
+        Assert.Equal(new KeyValuePair<string, string>("vd-lavc-threads", "4"), options[13]);
+        Assert.Equal(new KeyValuePair<string, string>("hwdec-extra-frames", "2"), options[14]);
+    }
+
+    [Fact]
+    public void BuildOptions_NullOrZeroOptionalLimits_OmitsOptionalEntries()
+    {
+        IReadOnlyList<KeyValuePair<string, string>> list = MpvContext.BuildOptions(new MpvContextOptions
+        {
+            DemuxerMaxBytes = null,
+            DecoderThreads = 0,
+            HwdecExtraFrames = 0,
+        });
+
+        Assert.Equal(12, list.Count);
+        Assert.DoesNotContain(list, o => o.Key is "demuxer-max-bytes" or "vd-lavc-threads" or "hwdec-extra-frames");
     }
 
     [Fact]
@@ -86,9 +106,9 @@ public class MpvContextTests
 
         IReadOnlyList<KeyValuePair<string, string>> list = MpvContext.BuildOptions(options);
 
-        Assert.Equal(14, list.Count);
-        Assert.Equal(new KeyValuePair<string, string>("gpu-api", "d3d11"), list[12]);
-        Assert.Equal(new KeyValuePair<string, string>("keep-open", "yes"), list[13]);
+        Assert.Equal(17, list.Count);
+        Assert.Equal(new KeyValuePair<string, string>("gpu-api", "d3d11"), list[15]);
+        Assert.Equal(new KeyValuePair<string, string>("keep-open", "yes"), list[16]);
     }
 
     [Theory]

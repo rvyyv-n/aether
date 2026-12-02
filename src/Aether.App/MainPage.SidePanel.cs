@@ -35,7 +35,6 @@ public sealed partial class MainPage
     private void InitializeQueue()
     {
         _sideSlide.Changed += (_, _) => ApplySideSlide();
-        VideoSurface.FadeBackdrop(BackdropSlot.SidePanel, false, 0);
     }
 
     private void EnsureSideLayer()
@@ -151,8 +150,8 @@ public sealed partial class MainPage
             PlaceSidePanel();
             _fader.Enter(SideLayer, null);
             _sideSlide.AnimateTo(1, Motion.Token("AetherMotionQuickInMilliseconds"), Motion.EaseOut);
-            VideoSurface.SetBackdropActive(BackdropSlot.SidePanel, _backdropAllowed);
-            VideoSurface.FadeBackdrop(BackdropSlot.SidePanel, true, _fader.RevealDurationMilliseconds(true));
+            VideoSurface?.SetBackdropActive(BackdropSlot.SidePanel, _backdropAllowed);
+            VideoSurface?.FadeBackdrop(BackdropSlot.SidePanel, true, _fader.RevealDurationMilliseconds(true));
             PostSideRegion();
             SyncDrawerHold();
         }
@@ -176,11 +175,11 @@ public sealed partial class MainPage
             {
                 _visibleSidePanel = SidePanel.None;
                 _postedSurfaceRegions[(int)BackdropSlot.SidePanel] = default;
-                VideoSurface.SetBackdropActive(BackdropSlot.SidePanel, false);
+                VideoSurface?.SetBackdropActive(BackdropSlot.SidePanel, false);
             }
         });
         _sideSlide.AnimateTo(0, Motion.Token("AetherMotionQuickOutMilliseconds"), Motion.EaseIn);
-        VideoSurface.FadeBackdrop(BackdropSlot.SidePanel, false, _fader.RevealDurationMilliseconds(false));
+        VideoSurface?.FadeBackdrop(BackdropSlot.SidePanel, false, _fader.RevealDurationMilliseconds(false));
         SyncDrawerHold();
         Focus(FocusState.Programmatic);
         return true;
@@ -213,7 +212,9 @@ public sealed partial class MainPage
             return;
         }
         double top = (TitleBar.Visibility == Visibility.Visible ? TitleBar.Height : 0) + 8;
-        double bottom = Osd.Margin.Bottom + _osdFullHeight + 8;
+        double osdBottom = Osd?.Margin.Bottom ?? 24;
+        double osdHeight = _osdFullHeight > 0 ? _osdFullHeight : Motion.Token("AetherSizeOsdHeight");
+        double bottom = osdBottom + osdHeight + 8;
         SideLayer.Margin = new Thickness(0, top, SideInset, bottom);
     }
 
@@ -229,7 +230,7 @@ public sealed partial class MainPage
 
     private void PostSideRegion()
     {
-        if (_backdropAllowed && SideLayer is { Visibility: Visibility.Visible }
+        if (VideoSurface is not null && _backdropAllowed && SideLayer is { Visibility: Visibility.Visible }
             && SideSurface is { } surface && MeasureSurface(surface) is { } region
             && region != _postedSurfaceRegions[(int)BackdropSlot.SidePanel])
         {
