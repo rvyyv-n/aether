@@ -57,11 +57,13 @@ public sealed class SoakAndResilienceUiTests : IDisposable
             interval: TimeSpan.FromMilliseconds(80));
         Assert.True(barRect.Width > 40 && barRect.Height > 0, $"Unexpected SeekBar bounds: {barRect}.");
 
-        // Rapid seek-bar scrubbing back and forth across the timeline during active playback.
+        // Rapid seek-bar scrubbing back and forth across the timeline during active playback,
+        // landing near the middle (~35%) so the subsequent ±5 s keyboard seek spam cannot hit EOF
+        // (keep-open pauses at EOF, which would make the final Space press resume instead of pause).
         if (DesktopInput.IsHardwareInputAvailable)
         {
             int centerY = barRect.Top + barRect.Height / 2;
-            double[] fractions = [0.20, 0.75, 0.15, 0.85, 0.40, 0.65];
+            double[] fractions = [0.20, 0.75, 0.15, 0.85, 0.40, 0.35];
             for (int i = 0; i < fractions.Length - 1; i++)
             {
                 var start = new Point(barRect.Left + (int)(barRect.Width * fractions[i]), centerY);
@@ -73,7 +75,7 @@ public sealed class SoakAndResilienceUiTests : IDisposable
         {
             var range = seekBar.Patterns.RangeValue.Pattern;
             double max = Math.Max(1.0, range.Maximum);
-            foreach (double frac in new[] { 0.20, 0.75, 0.15, 0.85, 0.40, 0.65, 0.30, 0.80 })
+            foreach (double frac in new[] { 0.20, 0.75, 0.15, 0.85, 0.40, 0.65, 0.30, 0.35 })
             {
                 range.SetValue(Math.Round(max * frac, 1));
                 Thread.Sleep(35);
@@ -95,7 +97,8 @@ public sealed class SoakAndResilienceUiTests : IDisposable
             () => session.FindElement("PlayPauseButton")?.Name?.StartsWith("Play", StringComparison.OrdinalIgnoreCase) == true,
             timeout: TimeSpan.FromSeconds(5),
             interval: TimeSpan.FromMilliseconds(100)).Success;
-        Assert.True(paused, "Space did not pause playback after rapid seek-bar & keyboard seek spam.");
+        string? buttonName = session.FindElement("PlayPauseButton")?.Name;
+        Assert.True(paused, $"Space did not pause playback after rapid seek-bar & keyboard seek spam (PlayPauseButton='{buttonName}').");
 
         Assert.True(session.CloseCleanly(), "Aether.App did not exit cleanly with code 0 after seek soak.");
     }
