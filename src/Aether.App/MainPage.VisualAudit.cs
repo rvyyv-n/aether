@@ -389,12 +389,12 @@ public sealed partial class MainPage
 
         // Seed synthetic chapters so both seek-bar chapter segments and Chapters menu are visibly audited.
         double dur = Math.Max(duration, 10.0);
-        ShowChapters(ChapterList.Create(
-        [
+        ShowChapters(ChapterList.Create(new (double Start, string Title)[]
+        {
             (0.0, "Opening Titles"),
             (Math.Round(dur * 0.35, 1), "Scene 1 — Arrival"),
             (Math.Round(dur * 0.70, 1), "Finale"),
-        ]));
+        }));
         PostBackdropRegion();
         await DelayAndFlushAsync(180);
 
@@ -650,12 +650,13 @@ public sealed partial class MainPage
             // Wait for async LoadTranscript() on the synthetic clip (no embedded subtitles) to finish before seeding sample lines.
             await DelayAndFlushAsync(260);
             TranscriptPane?.Load(
-                [
-                    new TranscriptLine(0.0, 2.5, "Welcome to the Aether visual quality audit."),
-                    new TranscriptLine(2.5, 5.5, "Frosted glass surfaces track backdrop blur per frame."),
-                    new TranscriptLine(5.5, 9.0, "High-contrast typography remains legible across Dark, Light, and OLED."),
-                    new TranscriptLine(9.0, 12.0, "Click any line to seek immediately to that timestamp."),
-                ],
+                new TranscriptLine[]
+                {
+                    new(0.0, 2.5, "Welcome to the Aether visual quality audit."),
+                    new(2.5, 5.5, "Frosted glass surfaces track backdrop blur per frame."),
+                    new(5.5, 9.0, "High-contrast typography remains legible across Dark, Light, and OLED."),
+                    new(9.0, 12.0, "Click any line to seek immediately to that timestamp."),
+                },
                 "English (CC)",
                 dur,
                 string.Empty);

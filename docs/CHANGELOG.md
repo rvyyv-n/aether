@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [1.2.0] - 2026-12-02
 ### Added
 - **Profiling Harness v2 (`PerfLog`, `GpuFrameTimeAccumulator`, `tools/measure-performance.ps1`):** Added phase-level startup milestone logging (`main_ms`, `app_ctor_ms`, `window_created_ms`, `placement_ms`, `first_frame_ms`), zero-allocation steady-state GPU frame-time percentiles (`p50`, `p95`, `p99`, `max`, spike counts `>16 ms`/`>20 ms`, isolated from cold frame #1), and startup/idle/playback memory snapshots.
 

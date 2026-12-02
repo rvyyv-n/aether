@@ -2,10 +2,10 @@
 
 ## Where things stand
 
-- Latest release: **1.1.0** (2026-11-26), completing all v1.1.0 passes (Passes 12–16 and 19–22).
-- **PR-ready (`perf/v1.2-perfection`):** v1.2 Perfection & Optimisation Cycle (Passes 23–28 / Track A1–A6) complete and verified — startup surgery, GPU frame-pacing spike elimination, playback memory diet, 71-shot visual/motion/accessibility matrix, architecture hygiene, edge-case soak testing, Native AOT packaging & benchmarks, and independent pre-PR review sign-off; awaiting owner approval to push/merge/tag.
+- Latest release: **1.2.0** (2026-12-02), completing the v1.2 Perfection & Optimisation Cycle (Passes 23–28).
+- **v1.2.0 shipped scope:** Pass 23 (Profiling Harness v2, startup surgery, deferred XAML/store/libmpv loading), Pass 24 (GPU frame-pacing spike elimination, pre-warmed blur shaders, 30% playback memory diet), Pass 25 (71-shot full-matrix visual/contrast/HiDPI/accessibility polish), Pass 26 (`MainPage` decomposition, embedded hardened `WatchPage.html`, native disposal hygiene), Pass 27 (edge-case resilience, long-path media, audio hot-unplug fallback, 4K HEVC hover-scrub hardening, soak tests), and Pass 28 (Native AOT benchmarks & packaging verification, single-flight stores, named-pipe single-instance handoff, Win32 Job Object subprocess isolation).
 - **v1.1.0 shipped scope:** Pass 12 (Light/OLED/Native themes, bar customisation, Phone streaming v2, UI polish), Passes 13–16 (Queue/Playlist, 10-band EQ & audio mixer, smart & dual subtitles + transcript, SponsorBlock & live DVR), Pass 19 (FlaUI E2E suite), Pass 20 (.NET 10 + global SMTC), Pass 21 (GPU timing, XAML/render/caching performance), and Pass 22 (hover scrub previews, audio device switcher, chapter jump menu, Home 3-card Recents grid).
-- **Deferred to v1.2+:** Pass 17 (10-bit HDR10, except 17.4 GPU frame-time diagnostics shipped in Pass 21) and Pass 18 (PvP dual-clip comparison & annotations).
+- **Deferred to v1.3+:** Pass 17 (10-bit HDR10, except 17.4 GPU frame-time diagnostics shipped in Pass 21) and Pass 18 (PvP dual-clip comparison & annotations).
 - Work happens on `dev`. `master` moves only through a PR from `dev` that the owner merges.
 - 1.1.0-preview.1 looked for updates in a repository that doesn't exist, so anyone on it installs preview.2 by hand once.
 
